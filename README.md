@@ -5,10 +5,10 @@ binaries, direct platform networking, vendored mbedTLS, and a versioned C ABI fo
 and Rust extensions.
 
 > **Related research:** the sibling project [opcode](https://github.com/abird-ai/opcode)
-takes the same design to its extreme — a real coding agent written entirely in
-hand-written x86-64 assembly, statically linked and libc-free. `agentc` is built off
-the learnings from `opcode`: this is the production, supported sibling (`opcode`
-points back here for real work).
+> takes the same design to its extreme — a real coding agent written entirely in
+> hand-written x86-64 assembly, statically linked and libc-free. `agentc` is built off
+> the learnings from `opcode`: this is the production, supported sibling (`opcode`
+> points back here for real work).
 
 - **~0.7 MB RSS at cold start**, **~2–4 MB** in a working session — roughly 0.7 MB plus
   2.5× the on-disk transcript
@@ -27,12 +27,12 @@ points back here for real work).
 Four agents doing the same job, measured on one Linux x86-64 machine. Everything below is
 observed, not estimated: peak RSS is `VmHWM`.
 
-| agent | version | on-disk payload | cold start | cold-start RSS | first TUI paint | session RSS |
-| --- | --- | ---: | ---: | ---: | ---: | ---: |
-| **agentc** | 0.8.0 | **940 KiB** static binary, no runtime | **0.3 ms** | **0.7 MB** | **~1 ms** | **0.7 MB** |
-| codex | 0.161.0 | 279 MiB native binary | 9 ms | 25 MB | ~20 ms | 85 MB |
-| Claude Code | 2.1.293 | 241 MiB single-file binary | 9 ms | 39 MB | ~180 ms | 191 MB |
-| pi | 0.99.2 | 17.5 MiB bundle + Node 24 (75 MiB) | 249 ms | 113 MB | ~800 ms | 209 MB |
+| agent       | version |                       on-disk payload | cold start | cold-start RSS | first TUI paint | session RSS |
+| ----------- | ------- | ------------------------------------: | ---------: | -------------: | --------------: | ----------: |
+| **agentc**  | 0.8.0   | **940 KiB** static binary, no runtime | **0.3 ms** |     **0.7 MB** |       **~1 ms** |  **0.7 MB** |
+| codex       | 0.161.0 |                 279 MiB native binary |       9 ms |          25 MB |          ~20 ms |       85 MB |
+| Claude Code | 2.1.293 |            241 MiB single-file binary |       9 ms |          39 MB |         ~180 ms |      191 MB |
+| pi          | 0.99.2  |    17.5 MiB bundle + Node 24 (75 MiB) |     249 ms |         113 MB |         ~800 ms |      209 MB |
 
 - **Cold start** is `--version` (process start to exit, best of three) via `tools/measure.c`.
 - **Session RSS** is the peak while the TUI sits at its prompt in a pty, sampled from
@@ -89,6 +89,31 @@ make wine-check           # run the Windows golden suite under Wine (Linux)
 nix build                 # or nix develop
 ```
 
+**Windows with Git Bash** — install GNU Make and LLVM, including `clang`,
+`llvm-dlltool`, and `lld-link`, and add them to `PATH`. From the repository root:
+
+```sh
+MSYS2_ARG_CONV_EXCL='*' make windows 'WIN_CC=C:/Program Files/LLVM/bin/clang.exe'
+./build/agentc.exe --version
+```
+
+Adjust `WIN_CC` if LLVM is installed elsewhere. The explicit compiler avoids
+Make selecting GCC; `MSYS2_ARG_CONV_EXCL` prevents Git Bash from rewriting
+linker options as paths. For Windows ARM64, add `WIN_ARCH=arm64`; the output
+is `build/agentc-arm64.exe`.
+
+**Windows with Nushell** — install Git Bash, GNU Make, and the LLVM tools
+above. Ensure Make and the LLVM tools are on `PATH`. From the repository root:
+
+```nu
+^'C:\Program Files\Git\bin\bash.exe' -lc 'MSYS2_ARG_CONV_EXCL="*" make windows "WIN_CC=C:/Program Files/LLVM/bin/clang.exe"'
+./build/agentc.exe --version
+```
+
+Adjust the Git Bash and `WIN_CC` paths for your installations. Use Git Bash's
+explicit path: `bash` on `PATH` may launch WSL instead. The Makefile uses POSIX
+shell commands.
+
 **Release matrix** — built by Nix on one Linux runner, attached to the tag:
 
 ```sh
@@ -113,17 +138,17 @@ make release CC="clang --target=aarch64-unknown-linux-gnu" ARCH_FLAGS=-fno-pic \
 
 ## Platforms
 
-| target | builds | CI | driven by hand |
-| --- | --- | --- | --- |
-| Linux x86-64 | yes | golden, e2e, live net/TLS, MCP, extensions | yes |
-| Linux aarch64 | yes | golden suite under `qemu-user` | yes |
-| Linux riscv64 | yes | golden suite under `qemu-user` | yes |
-| macOS arm64 | yes | golden suite, native Mac runner | no |
-| macOS x86-64 | yes | same Mac runner | no |
-| Windows x86-64 | yes | golden suite under Wine, real `cmd.exe` | no |
-| Windows arm64 | yes (PE header checked) | native Wine on an ARM64 runner (non-gating) | no |
+| target         | builds                  | CI                                          | driven by hand |
+| -------------- | ----------------------- | ------------------------------------------- | -------------- |
+| Linux x86-64   | yes                     | golden, e2e, live net/TLS, MCP, extensions  | yes            |
+| Linux aarch64  | yes                     | golden suite under `qemu-user`              | yes            |
+| Linux riscv64  | yes                     | golden suite under `qemu-user`              | yes            |
+| macOS arm64    | yes                     | golden suite, native Mac runner             | no             |
+| macOS x86-64   | yes                     | same Mac runner                             | no             |
+| Windows x86-64 | yes                     | golden suite under Wine, real `cmd.exe`     | no             |
+| Windows arm64  | yes (PE header checked) | native Wine on an ARM64 runner (non-gating) | no             |
 
-*Driven by hand* means a person ran a real session on that platform — not the same as a
+_Driven by hand_ means a person ran a real session on that platform — not the same as a
 suite passing in CI. Linux is exercised end to end, cross-built binaries included.
 
 - **Windows CI covers:** the Win32 syscall surface, CRT-free startup, file/console/socket
@@ -162,7 +187,7 @@ and a missing requested shell is a clear error, never a silent fallback.
 ```sh
 agentc setup [--offline]                  # provider, credentials, model
 agentc --list-models [filter]             # catalog + discovered
-agentc --refresh-models                   # ignore the 24 h discovery cache
+agentc --list-models --refresh-models     # refresh all usable provider lists
 agentc --provider ollama --model llama3.2
 agentc --provider xai --model grok-4 --api-key $XAI_API_KEY
 ```
@@ -170,10 +195,12 @@ agentc --provider xai --model grok-4 --api-key $XAI_API_KEY
 - **Built in:** `anthropic`, `openai`, `google` (native Gemini API), `ollama` (local, no
   key), `ollama-cloud`, plus the OpenAI-compatible presets `openrouter`, `xai`, `deepseek`,
   `groq`, `mistral`, `together`, `gemini` — one adapter, different base URL.
-- **Discovery:** built-in catalog plus `GET /models` on the configured endpoint (Ollama's
-  `/api/tags` first, so family and size show in the picker). Cached per provider for 24 h in
-  `~/.config/abird/agentc/models-cache.jsonc`; `--offline` disables probes and a cache miss is
-  never fatal.
+- **Discovery:** normal startup refreshes the current provider's model list without changing
+  the selected model. It uses `GET /models` on the configured endpoint (Ollama's `/api/tags`
+  first), falling back to cached models and the built-in catalog if discovery fails. Requests
+  block startup with a 2.5 s timeout each; Ollama may make two requests. `--offline` disables
+  discovery requests. `--list-models` uses the 24 h per-provider cache unless combined with
+  `--refresh-models`. The cache lives in `~/.config/abird/agentc/models-cache.jsonc`.
 - **First run:** a bare `agentc` on a tty with no credential, setup file or flags offers a
   short menu (local Ollama is probed for you), writing `setup.jsonc` and `auth.jsonc` (0600,
   merged so existing keys and OAuth logins survive).
@@ -183,7 +210,9 @@ agentc --provider xai --model grok-4 --api-key $XAI_API_KEY
   `agentc logout [provider]` removes the stored credential — a subscription token or an
   `auth.jsonc` API key — for any provider id. If `config.jsonc` pins `default_provider`, login
   says so instead of silently writing an overridden `setup.jsonc`.
-- **Precedence:** flags › `config.jsonc` › `setup.jsonc`; credentials `--api-key` › stored
+- **Model picker:** `/model` opens the picker. Enter selects for the session; Ctrl+S also saves
+  the provider and model ID to `setup.jsonc`. Config and flags can override the saved default.
+- **Precedence:** flags › trusted project config › user `config.jsonc` › `setup.jsonc`; credentials `--api-key` › stored
   OAuth › provider env vars › `auth.jsonc` › config `api_keys`. A stored OAuth credential owns
   the provider, so a failed refresh is an error, never a fallback to an ambient key.
 - **Custom gateways:** an unknown `providers.<id>.base_url` in `config.jsonc` becomes an
@@ -252,32 +281,32 @@ agentc --provider xai --model grok-4 --api-key $XAI_API_KEY
 ## RPC, `serve` and embedding
 
 - **`agentc --mode rpc` (RPC v1)** is a language-independent control channel:
-one JSON command per line on stdin, responses and events per line on stdout.
-It is acceptance-first (`prompt` answers `{"disposition":"started"}` before
-the run, which completes with an `agent_settled` event), queues commands while
-a run is active, and exposes `get_state`/`get_commands`/`get_available_models`/
-`get_messages`/`set_model`/`set_thinking_level`. The record layer is frozen in
-`.agents/docs/60-rpc.md`; the version is `AGENTC_RPC_VERSION` (1).
+  one JSON command per line on stdin, responses and events per line on stdout.
+  It is acceptance-first (`prompt` answers `{"disposition":"started"}` before
+  the run, which completes with an `agent_settled` event), queues commands while
+  a run is active, and exposes `get_state`/`get_commands`/`get_available_models`/
+  `get_messages`/`set_model`/`set_thinking_level`. The record layer is frozen in
+  `.agents/docs/60-rpc.md`; the version is `AGENTC_RPC_VERSION` (1).
 - **`agentc serve`** is a long-lived framed-CBOR session server. It listens on a
-Unix socket by default (`$XDG_RUNTIME_DIR/abird/agentc/serve.sock`, `0600` in a
-`0700` directory) or on TCP with `--tcp IP:PORT`, `--host IP[:PORT]` /
-`--remote` (a non-loopback bind requires `--token`), `--ws` for an RFC 6455
-WebSocket upgrade, and `--tls CERT KEY` for TLS (Linux, vendored mbedTLS). It
-prints a ready JSON line, broadcasts agent events, and keeps a bounded registry
-of up to **4 independent sessions** per process (serialized; each has its own
-agent and transcript), with `new_session`/`attach`/`detach` routing a
-connection between them. It raises `ui_request` dialogs
-(`select`/`confirm`/`input`/`editor`) and tool approvals, and cancels a run out
-of band. See `.agents/docs/61-protocol.md`.
+  Unix socket by default (`$XDG_RUNTIME_DIR/abird/agentc/serve.sock`, `0600` in a
+  `0700` directory) or on TCP with `--tcp IP:PORT`, `--host IP[:PORT]` /
+  `--remote` (a non-loopback bind requires `--token`), `--ws` for an RFC 6455
+  WebSocket upgrade, and `--tls CERT KEY` for TLS (Linux, vendored mbedTLS). It
+  prints a ready JSON line, broadcasts agent events, and keeps a bounded registry
+  of up to **4 independent sessions** per process (serialized; each has its own
+  agent and transcript), with `new_session`/`attach`/`detach` routing a
+  connection between them. It raises `ui_request` dialogs
+  (`select`/`confirm`/`input`/`editor`) and tool approvals, and cancels a run out
+  of band. See `.agents/docs/61-protocol.md`.
 - **`agentc-client`** is the synchronous framed-protocol client (`make client`):
-`prompt`, `events`, `call`, `state`, `cancel`, `reconnect`, `resync`,
-`new-session`, `attach`, and a `ui` subcommand that answers a dialog.
+  `prompt`, `events`, `call`, `state`, `cancel`, `reconnect`, `resync`,
+  `new-session`, `attach`, and a `ui` subcommand that answers a dialog.
 - **`libagentc` (SDK)** embeds the engine in a host process (one engine / one
-agent per process) through `include/agentc_sdk.h`. `make lib` builds the PIC
-archive, `make libcheck` proves the symbol/object deny-lists and a default-PIE
-host link, `make libstrict` proves the archive carries no `src/app/*.o`, and
-`make install-lib PREFIX=…` installs the headers, static/shared library and
-`agentc.pc`. See `.agents/docs/70-sdk.md`.
+  agent per process) through `include/agentc_sdk.h`. `make lib` builds the PIC
+  archive, `make libcheck` proves the symbol/object deny-lists and a default-PIE
+  host link, `make libstrict` proves the archive carries no `src/app/*.o`, and
+  `make install-lib PREFIX=…` installs the headers, static/shared library and
+  `agentc.pc`. See `.agents/docs/70-sdk.md`.
 
 ## Decisions
 

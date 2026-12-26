@@ -664,139 +664,158 @@ static bool prefix_match(const char *cand, const char *needle, size_t nlen) {
     return true;
 }
 
-void editor_complete(Editor *e, const char *dir) {
+bool editor_file_token(const Editor *e, size_t *start) {
     const char *s = (const char *)e->text.p;
-    size_t len = e->text.len;
-    if (e->cur > len)
-        e->cur = len;
+    if (!s || e->cur > e->text.len || e->sel != e->cur)
+        return false;
     size_t tok = e->cur;
-    while (tok > 0 && s[tok - 1] != ' ' && s[tok - 1] != '\t' && s[tok - 1] != '\n')
+    while (tok && s[tok - 1] != ' ' && s[tok - 1] != '\t' && s[tok - 1] != '\n')
         tok--;
-    if (tok >= e->cur || s[tok] != '@')
-        return;
-    size_t name_start = tok + 1;
-    size_t slash = name_start;
-    size_t last_slash = (size_t)-1;
-    for (size_t i = name_start; i < e->cur; i++)
-        if (s[i] == '/')
-            last_slash = i;
-    if (last_slash != (size_t)-1)
-        slash = last_slash + 1;
-    char name_part[256];
-    size_t nl = e->cur - slash;
-    if (nl >= sizeof name_part)
-        nl = sizeof name_part - 1;
-    if (nl)
-        agentc_memcpy(name_part, s + slash, nl);
-    name_part[nl] = 0;
+    if (tok == e->cur || s[tok] != '@')
+        return false;
+    *start = tok;
+    return true;
+}
 
-    char base[4096];
+static int file_name_cmp(const char *a, const char *b) {
+    while (*a && *a == *b) {
+        a++;
+        b++;
+    }
+    return (int)(u8)*a - (int)(u8)*b;
+}
+
+size_t editor_file_matches(const Editor *e, const char *dir, EditorFileMatch *out, size_t cap) {
+    size_t tok;
+    if (!editor_file_token(e, &tok))
+        return 0;
+    const char *s = (const char *)e->text.p;
+    size_t start = tok + 1, slash = start;
+    for (size_t i = start; i < e->cur; i++)
+        if (s[i] == '/')
+            slash = i + 1;
+    size_t nl = e->cur - slash, pl = slash - start;
+    char needle[256], base[4096], full[4096];
+    if (nl >= sizeof needle)
+        return 0;
+    agentc_memcpy(needle, s + slash, nl);
+    needle[nl] = 0;
+    for (size_t i = 0; i < nl; i++)
+        if (needle[i] >= 'A' && needle[i] <= 'Z')
+            needle[i] += 32;
     if (!dir) {
         if (os_getcwd(base, sizeof base) <= 0)
-            return;
+            return 0;
         dir = base;
     }
-    char full[4096];
-    size_t dl = agentc_strlen(dir), pl = slash - name_start;
-    if (dl + 1 + pl + 1 >= sizeof full)
-        return;
+    size_t dl = agentc_strlen(dir), fp = dl;
+    if (pl && s[start] == '/')
+        dl = fp = 0;
+    if (dl + pl + 2 >= sizeof full)
+        return 0;
     agentc_memcpy(full, dir, dl);
-    size_t fp = dl;
-    if (fp > 0 && full[fp - 1] != '/')
+    if (fp && full[fp - 1] != '/')
         full[fp++] = '/';
-    if (pl) {
-        agentc_memcpy(full + fp, s + name_start, pl);
-        fp += pl;
-    }
-    full[fp] = 0;
-
+    agentc_memcpy(full + fp, s + start, pl);
+    full[fp + pl] = 0;
     int fd = os_open(full, OS_O_RDONLY | OS_O_DIRECTORY, 0);
     if (fd < 0)
-        return;
+        return 0;
     char dbuf[8192];
-    char best[512];
-    bool best_is_dir = false;
-    bool have_best = false;
-    int best_score = 3;
-    size_t entries = 0;
+    size_t count = 0, scanned = 0;
     for (;;) {
         int n = os_getdents(fd, dbuf, sizeof dbuf);
         if (n <= 0)
             break;
-        for (int off = 0; off < n;) {
+        for (int off = 0; off < n && scanned < COMPLETE_MAX_ENTRIES;) {
             struct agentc_dirent64 *d = (struct agentc_dirent64 *)(dbuf + off);
-            if (d->d_reclen == 0)
+            if (!d->d_reclen || d->d_reclen > n - off)
                 break;
             const char *nm = d->d_name;
-            if (!(nm[0] == '.' && (nm[1] == 0 || (nm[1] == '.' && nm[2] == 0)))) {
-                int score = -1;
-                if (prefix_match(nm, name_part, nl))
-                    score = 0;
-                else if (nl && subseq_match(nm, name_part))
-                    score = 1;
-                if (score >= 0 && entries < COMPLETE_MAX_ENTRIES) {
-                    bool take = false;
-                    if (!have_best)
-                        take = true;
-                    else if (score < best_score)
-                        take = true;
-                    else if (score == best_score) {
-                        size_t bl = agentc_strlen(best), cl = agentc_strlen(nm);
-                        if (cl < bl)
-                            take = true;
-                        else if (cl == bl && agentc_streq(nm, best))
-                            take = false;
-                        else if (cl == bl) {
-                            /* stable lexicographic choice */
-                            for (size_t i = 0;; i++) {
-                                if (nm[i] == best[i]) {
-                                    if (!nm[i])
-                                        break;
-                                    continue;
-                                }
-                                take = (u8)nm[i] < (u8)best[i];
-                                break;
-                            }
-                        }
-                    }
-                    if (take) {
-                        agentc_snprintf(best, sizeof best, "%s", nm);
-                        best_is_dir = d->d_type == 4; /* DT_DIR */
-                        best_score = score;
-                        have_best = true;
-                    }
-                }
-                entries++;
-            }
             off += d->d_reclen;
+            if (nm[0] == '.' && (!nm[1] || (nm[1] == '.' && !nm[2])))
+                continue;
+            scanned++;
+            size_t len = agentc_strlen(nm);
+            bool safe = len && len < sizeof out[0].name;
+            for (size_t i = 0; i < len; i++)
+                if ((u8)nm[i] <= 32 || (u8)nm[i] == 127)
+                    safe = false;
+            int score =
+                prefix_match(nm, needle, nl) ? 0 : (nl && subseq_match(nm, needle) ? 1 : -1);
+            if (!safe || score < 0)
+                continue;
+            EditorFileMatch item = {0};
+            agentc_memcpy(item.name, nm, len + 1);
+            item.is_dir = d->d_type == 4;
+            if (!item.is_dir && fp + pl + len + 2 < sizeof full) {
+                size_t path_end = fp + pl;
+                if (path_end && full[path_end - 1] != '/')
+                    full[path_end++] = '/';
+                agentc_memcpy(full + path_end, nm, len + 1);
+                struct os_stat st;
+                if (os_stat(full, &st) == 0 && (st.st_mode & 0170000) == 0040000)
+                    item.is_dir = true;
+                full[fp + pl] = 0;
+            }
+            item.score = score;
+            size_t pos = 0;
+            while (pos < count) {
+                size_t other = agentc_strlen(out[pos].name);
+                if (score < out[pos].score ||
+                    (score == out[pos].score &&
+                     (len < other || (len == other && file_name_cmp(nm, out[pos].name) < 0))))
+                    break;
+                pos++;
+            }
+            if (pos >= cap)
+                continue;
+            size_t end = count < cap ? count++ : cap - 1;
+            while (end > pos) {
+                out[end] = out[end - 1];
+                end--;
+            }
+            out[pos] = item;
         }
-        if (entries >= COMPLETE_MAX_ENTRIES)
+        if (scanned >= COMPLETE_MAX_ENTRIES)
             break;
     }
     os_close(fd);
-    if (!have_best)
+    return count;
+}
+
+void editor_file_select(Editor *e, const EditorFileMatch *match) {
+    size_t tok;
+    if (!match || !editor_file_token(e, &tok))
         return;
-
-    AgcBuf repl = {0};
-    agentc_buf_byte(&repl, '@');
-    if (pl)
-        agentc_buf_push(&repl, s + name_start, pl);
-    agentc_buf_cstr(&repl, best);
-    if (best_is_dir)
-        agentc_buf_byte(&repl, '/');
-
-    /* replace [tok, cur) */
-    size_t tail = e->cur;
-    size_t removed = e->cur - tok;
-    (void)agentc_buf_reserve(&e->text, repl.len);
+    const char *s = (const char *)e->text.p;
+    size_t start = tok + 1;
+    for (size_t i = start; i < e->cur; i++)
+        if (s[i] == '/')
+            start = i + 1;
+    size_t end = e->cur;
+    while (end < e->text.len && s[end] != '/' && s[end] != ' ' && s[end] != '\t' && s[end] != '\n')
+        end++;
+    size_t len = agentc_strlen(match->name);
+    bool add_slash = match->is_dir && (end == e->text.len || s[end] != '/');
+    agentc_buf_reserve(&e->text, len + 1);
     u8 *buf = e->text.p;
-    agentc_memmove(buf + tok + repl.len, buf + tail, e->text.len - tail);
-    agentc_memcpy(buf + tok, repl.p, repl.len);
-    e->text.len = e->text.len - removed + repl.len;
-    e->cur = e->sel = tok + repl.len;
-    e->text.p[e->text.len] = 0;
+    agentc_memmove(buf + start + len + add_slash, buf + end, e->text.len - end);
+    agentc_memcpy(buf + start, match->name, len);
+    if (add_slash)
+        buf[start + len] = '/';
+    e->text.len = e->text.len - (end - start) + len + add_slash;
+    e->cur = e->sel = start + len + add_slash;
+    if (match->is_dir && !add_slash)
+        e->cur = e->sel = start + len + 1;
+    buf[e->text.len] = 0;
     e->goal_col = -1;
-    agentc_buf_free(&repl);
+}
+
+void editor_complete(Editor *e, const char *dir) {
+    EditorFileMatch best;
+    if (editor_file_matches(e, dir, &best, 1))
+        editor_file_select(e, &best);
 }
 
 /* ------------------------------------------------------------------ public */

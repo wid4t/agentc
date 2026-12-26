@@ -157,6 +157,17 @@ alias_picker_row=1
 alias_picker_label=1
 alias_pick_accept=1
 cross_provider_refusal=1
+model_save_agent=1
+model_save_hint=1
+model_enter_selects=1
+model_enter_no_save=1
+model_save_empty_stays_open=1
+model_save_empty_no_write=1
+model_save_selects=1
+model_save_notice=1
+model_save_persisted=1
+model_save_failure_session=1
+model_save_failure_no_overwrite=1
 alias_long_agent=1
 alias_long_len=1
 alias_long_registered=1
@@ -675,6 +686,16 @@ history-submitted=1
 ───────────────────────────────────────────────
 ? | think:off | tok:0/0 | $0.000000        ready
 completion=1
+file_candidates=1
+file_select_surrounding_text=1
+file_menu_candidates=1
+file_menu_down_enter=1
+file_menu_file_closes=1
+file_menu_directory=1
+file_menu_directory_tab=1
+file_menu_directory_children=1
+file_menu_escape=1
+file_menu_reopens=1
 --- unicode-edit ---
 
 

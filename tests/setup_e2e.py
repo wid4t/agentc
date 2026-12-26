@@ -3,7 +3,7 @@
 
 Drives `agentc setup --offline` through the provider menu and checks the files it
 writes, then checks that a bare `agentc` offers onboarding only when nothing is
-configured. No network: everything runs with --offline and an empty HOME.
+configured. Startup discovery checks use an isolated HOME and loopback server.
 """
 import fcntl
 import json
@@ -17,6 +17,10 @@ import subprocess
 import sys
 import tempfile
 import time
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+from mock_provider import text_turn
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 FN = os.environ.get("AGENTC_BIN", os.path.join(ROOT, "build", "agentc"))
@@ -206,6 +210,141 @@ with open(os.path.join(home2, "config", "abird", "agentc", "config.jsonc"), "w")
 r = subprocess.run([FN, "--list-sessions"], env=env2, capture_output=True, timeout=20)
 check(r.returncode == 0, "config.jsonc overrides setup.jsonc (load ok)",
       r.stderr.decode(errors="replace"))
+
+# --------------------------------------- normal startup discovery refresh
+class DiscoveryHandler(BaseHTTPRequestHandler):
+    def log_message(self, *args):
+        pass
+
+    def do_GET(self):
+        self.server.gets.append(self.path)
+        status = 503 if self.server.fail_discovery else 200
+        body = json.dumps({"data": [{"id": "fresh-model"}], "has_more": False}).encode()
+        self.send_response(status)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_POST(self):
+        body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        self.server.models.append(body.get("model"))
+        payload = text_turn(body.get("model", "mock"))
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream")
+        self.send_header("Content-Length", str(len(payload)))
+        self.end_headers()
+        self.wfile.write(payload)
+
+
+server = ThreadingHTTPServer(("127.0.0.1", 0), DiscoveryHandler)
+server.gets, server.models, server.fail_discovery = [], [], False
+thread = threading.Thread(target=server.serve_forever, daemon=True)
+thread.start()
+try:
+    home, env = make_home("setup-e2e-discovery")
+    config_dir = os.path.join(home, "config", "abird", "agentc")
+    os.makedirs(config_dir, exist_ok=True)
+    base = "http://127.0.0.1:%d" % server.server_port
+    with open(os.path.join(config_dir, "setup.jsonc"), "w") as f:
+        json.dump(
+            {"default_provider": "anthropic", "default_model": "selected-model"}, f
+        )
+    cache_path = os.path.join(config_dir, "models-cache.jsonc")
+    cached = {
+        "anthropic": {
+            "base": base,
+            "fetched": int(time.time() * 1000),
+            "models": [{"id": "cached-model"}],
+        }
+    }
+
+    def seed_cache():
+        with open(cache_path, "w") as f:
+            json.dump(cached, f)
+
+    def startup(*args):
+        return subprocess.run(
+            [
+                FN,
+                "-p",
+                "hello",
+                "--provider",
+                "anthropic",
+                "--api-key",
+                "test",
+                "--base-url",
+                base,
+                "--no-session",
+                "--no-tools",
+                "--no-mcp",
+                *args,
+            ],
+            env=env,
+            capture_output=True,
+            timeout=30,
+        )
+
+    seed_cache()
+    r = startup()
+    with open(cache_path) as f:
+        refreshed = json.load(f)
+    check(
+        r.returncode == 0
+        and server.gets == ["/v1/models?limit=1000"]
+        and [m["id"] for m in refreshed["anthropic"]["models"]] == ["fresh-model"],
+        "startup refreshes fresh cache",
+        r.stderr.decode(errors="replace"),
+    )
+    check(
+        server.models == ["selected-model"],
+        "startup preserves configured model",
+        repr(server.models),
+    )
+
+    server.gets.clear()
+    server.models.clear()
+    r = startup("--model", "explicit-model")
+    check(
+        r.returncode == 0
+        and server.gets == ["/v1/models?limit=1000"]
+        and server.models == ["explicit-model"],
+        "startup preserves explicit model",
+        repr((server.gets, server.models, r.stderr)),
+    )
+
+    seed_cache()
+    server.gets.clear()
+    server.models.clear()
+    server.fail_discovery = True
+    r = startup()
+    with open(cache_path) as f:
+        after_failure = json.load(f)
+    check(
+        r.returncode == 0
+        and server.gets == ["/v1/models?limit=1000"]
+        and server.models == ["selected-model"]
+        and after_failure == cached,
+        "startup discovery failure keeps cache and model",
+        repr((server.gets, server.models)),
+    )
+
+    server.gets.clear()
+    server.models.clear()
+    r = startup("--offline")
+    with open(cache_path) as f:
+        after_offline = json.load(f)
+    check(
+        r.returncode == 0
+        and not server.gets
+        and server.models == ["selected-model"]
+        and after_offline == cached,
+        "offline startup keeps cache and model",
+        repr((server.gets, server.models, r.stderr)),
+    )
+finally:
+    server.shutdown()
+    server.server_close()
+    thread.join()
 
 # ----------------------------------------------- CRLF line-ending regressions
 # A CR ends a prompt and must swallow the LF of a CRLF pair, or every answer

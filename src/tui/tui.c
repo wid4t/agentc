@@ -69,6 +69,7 @@ enum {
     TUI_MENU_THINKING = 2,
     TUI_MENU_SESSION = 3,
     TUI_MENU_SETTING = 4,
+    TUI_MENU_FILE = 6,
     TUI_MENU_TREE = 5, /* P7 /tree: the session fork forest */
 };
 
@@ -133,6 +134,10 @@ typedef struct {
     bool menu_open, menu_dismissed;
     size_t menu_n, menu_sel, menu_top;
     char menu_filter[64];
+    char file_filter[4096];
+    size_t file_start;
+    bool file_cached;
+    EditorFileMatch file_matches[TUI_MENU_MAX];
     const char *menu_name[TUI_MENU_MAX];
     const char *menu_desc[TUI_MENU_MAX];
 
@@ -379,7 +384,7 @@ static void tui_layout(Tui *st) {
      * directly above the composer so the user sees that the next press quits.
      * It comes out of the transcript/menu budget (it is above the composer), not
      * the composer's place above the footer or the queue strip, which sits below. */
-    int hint_h = tui_ctrl_c_hint(st) ? 1 : 0;
+    int hint_h = (st->pick_open && st->menu_kind == TUI_MENU_MODEL) || tui_ctrl_c_hint(st) ? 1 : 0;
     /* The approval overlay owns four lines above the composer while a request
      * is pending (tool/input, scope picker, hint); with none open it costs
      * nothing, so the layout is unchanged. */
@@ -505,7 +510,10 @@ static void tui_layout(Tui *st) {
         comp_hint(&st->cur, &st->theme, sy, cols, line);
     }
     if (hint_h > 0)
-        comp_hint(&st->cur, &st->theme, editor_y - 1, cols, "Press Ctrl-C again to exit");
+        comp_hint(&st->cur, &st->theme, editor_y - 1, cols,
+                  st->pick_open && st->menu_kind == TUI_MENU_MODEL
+                      ? "Enter: session only  Ctrl+S: save default"
+                      : "Press Ctrl-C again to exit");
     if (above_h > 0)
         comp_status_rows(&st->cur, &st->theme, editor_y - hint_h - above_h, cols,
                          AGENTC_REGION_ABOVE_COMPOSER, st->status_segs, st->status_n);
@@ -827,20 +835,22 @@ static bool cmd_compact(Tui *st, const char *args) {
 
 static bool cmd_help(Tui *st, const char *args) {
     (void)args;
-    static const char help[] = "# agentc\n"
-                               "- Enter submit, Alt+Enter newline\n"
-                               "- Esc abort run, Ctrl+C clear, Ctrl+D delete/quit\n"
-                               "- Ctrl+A/E line ends, Ctrl+B/F chars, Alt+B/F words\n"
-                               "- Ctrl+W/Alt+Backspace kill word, Ctrl+K/U/Y kill/yank\n"
-                               "- PgUp/PgDn scroll, Ctrl+O expand tool output\n"
-                               "- /model [id|alias], /theme [dark|light]\n"
-                               "- /thinking [level]; blank opens a picker\n"
-                               "- /settings [ext.key value]\n"
-                               "- /compact compact the context\n"
-                               "- /resume /continue switch session\n"
-                               "- /fork branch into a new session\n"
-                               "- /tree browse the session fork tree\n"
-                               "- /quit /new /clear /help\n";
+    static const char help[] =
+        "# agentc\n"
+        "- Enter submit, Alt+Enter newline\n"
+        "- Esc abort run, Ctrl+C clear, Ctrl+D delete/quit\n"
+        "- Ctrl+A/E line ends, Ctrl+B/F chars, Alt+B/F words\n"
+        "- Ctrl+W/Alt+Backspace kill word, Ctrl+K/U/Y kill/yank\n"
+        "- PgUp/PgDn scroll, Ctrl+O expand tool output\n"
+        "- /model [id|alias]: picker Ctrl+S saves default; Enter selects for session\n"
+        "- /theme [dark|light]\n"
+        "- /thinking [level]; blank opens a picker\n"
+        "- /settings [ext.key value]\n"
+        "- /compact compact the context\n"
+        "- /resume /continue switch session\n"
+        "- /fork branch into a new session\n"
+        "- /tree browse the session fork tree\n"
+        "- /quit /new /clear /help\n";
     chat_append_notice(&st->chat, help, agentc_strlen(help));
     return true;
 }
@@ -1413,6 +1423,41 @@ static void tui_menu_refresh(Tui *st) {
         tui_pick_refresh(st);
         return;
     }
+    size_t file_start;
+    if (editor_file_token(&st->ed, &file_start)) {
+        size_t len = st->ed.cur - file_start;
+        if (len >= sizeof st->file_filter) {
+            st->menu_open = false;
+            st->file_cached = false;
+            return;
+        }
+        const char *text = (const char *)st->ed.text.p + file_start;
+        bool changed = !st->file_cached || st->file_start != file_start ||
+                       agentc_strlen(st->file_filter) != len ||
+                       !agentc_memeq(st->file_filter, text, len);
+        if (changed) {
+            agentc_memcpy(st->file_filter, text, len);
+            st->file_filter[len] = 0;
+            st->file_start = file_start;
+            st->file_cached = true;
+            st->menu_sel = st->menu_top = 0;
+            st->menu_dismissed = false;
+            st->menu_n = editor_file_matches(&st->ed, NULL, st->file_matches, TUI_MENU_MAX);
+        }
+        st->menu_kind = TUI_MENU_FILE;
+        for (size_t i = 0; i < st->menu_n; i++) {
+            st->menu_name[i] = st->file_matches[i].name;
+            st->menu_desc[i] = st->file_matches[i].is_dir ? "directory" : NULL;
+        }
+        st->menu_open = st->menu_n && !st->menu_dismissed;
+        return;
+    }
+    if (st->file_cached) {
+        st->file_cached = false;
+        st->menu_filter[0] = 0;
+        st->menu_dismissed = false;
+    }
+    st->menu_kind = TUI_MENU_COMMAND;
     char filter[64];
     if (!tui_menu_word(&st->ed, filter, sizeof filter)) {
         st->menu_open = false;
@@ -1640,10 +1685,10 @@ static bool tui_model_pick_open(Tui *st) {
         if (!(vm->flags & AGENTC_MODEL_VIRTUAL))
             continue;
         agentc_snprintf(st->pick_id[n], sizeof st->pick_id[n], "%s", vm->id);
-        agentc_snprintf(st->pick_desc[n], sizeof st->pick_desc[n], "alias -> %s/%s%s",
-                        vm->route_provider ? vm->route_provider : "?",
-                        vm->route_model ? vm->route_model : "?",
-                        (tr->model && agentc_streq(tr->model, st->pick_id[n])) ? "  (current)" : "");
+        agentc_snprintf(
+            st->pick_desc[n], sizeof st->pick_desc[n], "alias -> %s/%s%s",
+            vm->route_provider ? vm->route_provider : "?", vm->route_model ? vm->route_model : "?",
+            (tr->model && agentc_streq(tr->model, st->pick_id[n])) ? "  (current)" : "");
         st->pick_base_name[n] = st->pick_id[n];
         st->pick_base_desc[n] = st->pick_desc[n];
         if (tr->model && agentc_streq(tr->model, st->pick_id[n]))
@@ -1841,7 +1886,10 @@ static bool tui_settings_pick_open(Tui *st) {
  * wrap-around Up/Down, paging, Enter and Escape; this maps the decision to the
  * picker's action. Every key is swallowed so nothing reaches the editor. */
 static bool tui_pick_key(Tui *st, const Key *k) {
-    int action = picklist_key(&st->pick, k, TUI_MENU_VISIBLE_MAX);
+    bool save_default = st->menu_kind == TUI_MENU_MODEL && k->code == K_CHAR &&
+                        k->mods == MOD_CTRL && (k->cp == 's' || k->cp == 'S');
+    int action = save_default && st->pick.vn > 0 ? PICKLIST_ACCEPT
+                                                 : picklist_key(&st->pick, k, TUI_MENU_VISIBLE_MAX);
     if (action == PICKLIST_CANCEL) {
         tui_pick_close(st);
         tui_dirty(st);
@@ -1888,6 +1936,22 @@ static bool tui_pick_key(Tui *st, const Key *k) {
                 agentc_buf_free(&b);
             } else {
                 tui_noticef(st, "model: %s\n", name);
+            }
+            if (save_default) {
+                const AgcTranscript *tr = agentc_agent_transcript(st->agent);
+                int rc = tr && tr->provider && tr->provider[0]
+                             ? agentc_config_save_setup(tr->provider, name)
+                             : -22;
+                if (rc == 0) {
+                    tui_noticef(st, "default model saved: %s (config and flags may override)\n",
+                                name);
+                } else {
+                    AgcBuf b = {0};
+                    agentc_buf_printf(
+                        &b, "model selected for session; cannot save default (error %d)\n", rc);
+                    chat_append_notice(&st->chat, (const char *)b.p, b.len);
+                    agentc_buf_free(&b);
+                }
             }
         } else {
             tui_noticef(st, "cannot switch to '%s'\n", name ? name : "?");
@@ -2290,14 +2354,31 @@ static void tui_key(void *ud, const Key *k) {
             tui_dirty(st);
             return;
         }
-        if (k->code == K_TAB && fits) {
+        if (st->menu_kind == TUI_MENU_FILE &&
+            (k->code == K_TAB || (k->code == K_ENTER && !(k->mods & MOD_ALT)))) {
+            bool is_dir = st->file_matches[st->menu_sel].is_dir;
+            editor_file_select(&st->ed, &st->file_matches[st->menu_sel]);
+            if (is_dir) {
+                st->file_cached = false;
+                tui_menu_refresh(st);
+            } else {
+                st->file_cached = false;
+                tui_menu_refresh(st);
+                st->menu_dismissed = true;
+                st->menu_open = false;
+            }
+            tui_dirty(st);
+            return;
+        }
+        if (st->menu_kind == TUI_MENU_COMMAND && k->code == K_TAB && fits) {
             agentc_snprintf(buf, sizeof buf, "/%s ", name);
             editor_set(&st->ed, buf);
             tui_menu_refresh(st); /* the trailing space closes the menu */
             tui_dirty(st);
             return;
         }
-        if (k->code == K_ENTER && !(k->mods & MOD_ALT) && fits) {
+        if (st->menu_kind == TUI_MENU_COMMAND && k->code == K_ENTER && !(k->mods & MOD_ALT) &&
+            fits) {
             agentc_snprintf(buf, sizeof buf, "/%s", name);
             editor_set(&st->ed, buf);
             tui_accept(st);

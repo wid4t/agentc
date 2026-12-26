@@ -465,6 +465,8 @@ __declspec(dllimport) WinDWORD GetCurrentProcessId(void);
 __declspec(dllimport) WinHModule LoadLibraryExW(WinLPCWSTR, WinHandle, WinDWORD);
 __declspec(dllimport) void *GetProcAddress(WinHModule, WinLPCSTR);
 __declspec(dllimport) WinBOOL FreeLibrary(WinHModule);
+__declspec(dllimport) WinUINT GetConsoleOutputCP(void);
+__declspec(dllimport) WinBOOL SetConsoleOutputCP(WinUINT);
 __declspec(dllimport) WinBOOL GetConsoleMode(WinHandle, WinDWORD *);
 __declspec(dllimport) WinBOOL SetConsoleMode(WinHandle, WinDWORD);
 __declspec(dllimport) WinBOOL SetConsoleCtrlHandler(WinBOOL (*handler)(WinDWORD), WinBOOL add);

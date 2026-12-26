@@ -43,11 +43,11 @@ One cell grid and one event stream back three modes. `inline` is the default
 everywhere the mode is chosen (`--tui-mode`, its `auto` alias, and the `tui_mode`
 config key).
 
-| mode | owns | commits | resize |
-| --- | --- | --- | --- |
-| `scrollback` | nothing; the live tail is redrawn by moving up over the previous frame | finished rows are printed once and never redrawn | erase the drawn rows, reset bookkeeping, rebuild grids |
+| mode               | owns                                                                                                                                                                                        | commits                                                                                                     | resize                                                                                                                          |
+| ------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------- |
+| `scrollback`       | nothing; the live tail is redrawn by moving up over the previous frame                                                                                                                      | finished rows are printed once and never redrawn                                                            | erase the drawn rows, reset bookkeeping, rebuild grids                                                                          |
 | `inline` (default) | nothing; a flowing region right below the transcript, `h = transcript tail + queue + editor + menu + footer` rows, recomputed every frame; the shell history and scrollback are never owned | finished rows are printed once at the region's top edge and flow down into the shell history; never redrawn | erase the region from its parked top-left (`\r\x1b[J`) and redraw there; a grow just repaints in place; never `ESC[2J`/`ESC[3J` |
-| `fullscreen` | the alternate-screen grid | differential repaint; no terminal scrollback involvement | grid resize plus a full diff |
+| `fullscreen`       | the alternate-screen grid                                                                                                                                                                   | differential repaint; no terminal scrollback involvement                                                    | grid resize plus a full diff                                                                                                    |
 
 **Ownership.** Inline mode flows at startup and stays that way: the app draws a
 region right below the text using cursor-relative writes, so the composer sits
@@ -225,7 +225,7 @@ is clamped to the grid's first cell.
   base cell (skipping a `CELL_CONT` continuation cell), one mark per cell. A wide
   glyph that would cross the right edge is blanked instead of split.
 - **Malformed UTF-8.** `utf8_decode()` in the renderer, `editor_decode()` in
-  the editor and `utf8_cp_at()` in the markdown wrapper all validate shape *and*
+  the editor and `utf8_cp_at()` in the markdown wrapper all validate shape _and_
   range: an invalid lead, truncated sequence, bad continuation, overlong form,
   surrogate (U+D800..DFFF) or scalar above U+10FFFF yields U+FFFD and consumes
   one byte. Every pass that measures or draws the buffer uses the same rule, so
@@ -253,35 +253,35 @@ The document is a flat `AgcBuf` with a byte cursor and anchor; the kill ring,
 history and collapsed paste bodies are separate owned buffers. Multiline input is
 `Alt+Enter`; `Enter` submits.
 
-| Feature | Behaviour |
-| --- | --- |
-| Kill ring | `Ctrl+K/U/W/Y`, `Alt+D`, `Ctrl+Delete`, `Alt+Backspace`, feeding `Ctrl+Y` |
-| Word motion | `Alt+B/F`, `Ctrl+←/→` |
-| History | `~/.local/state/abird/agentc/history` (deduped, capped at 1000 lines) |
-| Bracketed paste | pastes over 10 lines collapse to `[Pasted text #n +N lines]`, expanded into the message on submit |
-| `@file` completion | `Tab` completes the `@` token by opening its directory with `os_getdents`, scoring entries prefix-first then as a subsequence, and substituting the best single match (a directory gains a trailing `/`); capped at `COMPLETE_MAX_ENTRIES` 512 entries scanned |
+| Feature            | Behaviour                                                                                                                                                                                                                                                                                                                                                                                                                                          |
+| ------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Kill ring          | `Ctrl+K/U/W/Y`, `Alt+D`, `Ctrl+Delete`, `Alt+Backspace`, feeding `Ctrl+Y`                                                                                                                                                                                                                                                                                                                                                                          |
+| Word motion        | `Alt+B/F`, `Ctrl+←/→`                                                                                                                                                                                                                                                                                                                                                                                                                              |
+| History            | `~/.local/state/abird/agentc/history` (deduped, capped at 1000 lines)                                                                                                                                                                                                                                                                                                                                                                              |
+| Bracketed paste    | pastes over 10 lines collapse to `[Pasted text #n +N lines]`, expanded into the message on submit                                                                                                                                                                                                                                                                                                                                                  |
+| `@file` completion | Typing an `@` token opens a candidate menu at the cursor. Up/Down navigate; Enter/Tab insert without submitting; Escape dismisses. Directories gain `/` and continue completion. Scanning uses `os_getdents`, prefix-first then subsequence ranking, with at most 512 entries scanned and 128 candidates shown. Names containing ASCII whitespace or controls are excluded. Only the path reference enters the prompt; file contents are not read. |
 
 Readline/emacs keymap:
 
-| key | action |
-| --- | --- |
-| `Ctrl+A`, `Home` | start of line (`Ctrl+Home`: start of input) |
-| `Ctrl+E`, `End` | end of line (`Ctrl+End`: end of input) |
-| `Ctrl+B`, `Left` | character back |
-| `Ctrl+F`, `Right` | character forward |
-| `Alt+B`, `Ctrl+Left` | word back |
-| `Alt+F`, `Ctrl+Right` | word forward |
-| `Ctrl+W`, `Alt+Backspace` | kill word backward |
-| `Alt+D`, `Ctrl+Delete` | kill word forward |
-| `Ctrl+U` | kill from the caret to the start of the line |
-| `Ctrl+K` | kill from the caret to the end of the line |
-| `Ctrl+Y` | yank the kill buffer at the caret |
-| `Ctrl+D` | delete the character under the caret; on empty input, quit (EOF) |
-| `Ctrl+C` | clear the composer on the first press; a second press within 1 s quits |
-| `Delete` | delete the character under the caret |
-| `Ctrl+T` | transpose the characters around the caret |
-| `Ctrl+O` | toggle the last live tool card collapsed/expanded |
-| `PageUp`/`PageDown` | page the transcript viewport by one screen less a row |
+| key                       | action                                                                 |
+| ------------------------- | ---------------------------------------------------------------------- |
+| `Ctrl+A`, `Home`          | start of line (`Ctrl+Home`: start of input)                            |
+| `Ctrl+E`, `End`           | end of line (`Ctrl+End`: end of input)                                 |
+| `Ctrl+B`, `Left`          | character back                                                         |
+| `Ctrl+F`, `Right`         | character forward                                                      |
+| `Alt+B`, `Ctrl+Left`      | word back                                                              |
+| `Alt+F`, `Ctrl+Right`     | word forward                                                           |
+| `Ctrl+W`, `Alt+Backspace` | kill word backward                                                     |
+| `Alt+D`, `Ctrl+Delete`    | kill word forward                                                      |
+| `Ctrl+U`                  | kill from the caret to the start of the line                           |
+| `Ctrl+K`                  | kill from the caret to the end of the line                             |
+| `Ctrl+Y`                  | yank the kill buffer at the caret                                      |
+| `Ctrl+D`                  | delete the character under the caret; on empty input, quit (EOF)       |
+| `Ctrl+C`                  | clear the composer on the first press; a second press within 1 s quits |
+| `Delete`                  | delete the character under the caret                                   |
+| `Ctrl+T`                  | transpose the characters around the caret                              |
+| `Ctrl+O`                  | toggle the last live tool card collapsed/expanded                      |
+| `PageUp`/`PageDown`       | page the transcript viewport by one screen less a row                  |
 
 Word boundaries are the readline default: a word is a run of `[A-Za-z0-9_]` plus
 any non-ASCII byte, so whitespace and punctuation delimit words. The same rule
@@ -379,29 +379,34 @@ The selected row is one full-width reverse band. While a picker is open it owns
 the keyboard; every key is swallowed.
 
 - `/model` (no argument): every virtual-model (alias) row first — an
-alias is provider-independent (its row's provider is the alias itself), so it
-is selectable from any agent, labelled `alias -> provider/model` from the
-authoritative `route_provider`/`route_model` fields — then the runtime catalog
-for the current provider, restricted to the current model's wire
-(`agentc_model_filter`) so the two `openai` rows never mix, with the current
-model marked. Alias rows come first so a long provider catalog cannot push them
-out of the picker's row budget; the substring filter matches names and
-descriptions, so typing `alias` narrows to them. `Enter` switches with
-`agentc_agent_set_model()` — an alias is stored as-is and step routing resolves
-the concrete target, so no provider restart is needed; the notice reports the
-route (`model: <alias> (alias -> provider/model)`). `/model <id>` and
-`/model <alias>` still set directly; a concrete id that belongs to another
-provider is still refused with the `--provider` restart hint. While the live
-model is an alias the provider section is not wire-restricted (the alias's
-target may be another provider, so "the current wire" is undefined there).
+  alias is provider-independent (its row's provider is the alias itself), so it
+  is selectable from any agent, labelled `alias -> provider/model` from the
+  authoritative `route_provider`/`route_model` fields — then the runtime catalog
+  for the current provider, restricted to the current model's wire
+  (`agentc_model_filter`) so the two `openai` rows never mix, with the current
+  model marked. Alias rows come first so a long provider catalog cannot push them
+  out of the picker's row budget; the substring filter matches names and
+  descriptions, so typing `alias` narrows to them. `Enter` selects for the
+  session; `Ctrl+S` also saves the current provider and selected model ID to
+  `$XDG_CONFIG_HOME/abird/agentc/setup.jsonc` (using the standard config-home
+  fallback). Higher-precedence user/project config and flags can override the
+  saved default. A save failure leaves the session selection active and reports
+  the error. Both keys switch with `agentc_agent_set_model()` — an alias is
+  stored as-is and step routing resolves
+  the concrete target, so no provider restart is needed; the notice reports the
+  route (`model: <alias> (alias -> provider/model)`). `/model <id>` and
+  `/model <alias>` still set directly; a concrete id that belongs to another
+  provider is still refused with the `--provider` restart hint. While the live
+  model is an alias the provider section is not wire-restricted (the alias's
+  target may be another provider, so "the current wire" is undefined there).
 - `/thinking` (no argument): off/low/medium/high with the live level marked
-(read from the agent); `Enter` sets `agentc_agent_set_thinking()`. `/thinking
+  (read from the agent); `Enter` sets `agentc_agent_set_thinking()`. `/thinking
 <level>` still sets directly. The default level is **medium** when neither
-`--thinking` nor `default_thinking` is set.
+  `--thinking` nor `default_thinking` is set.
 - `/resume` and `/continue`: stored sessions, newest first
-(`agentc_session_age_label()` + the opening line from
-`agentc_session_summary()`); `Enter` switches via `AgcTuiApp::resume_session`
-(`agentc_mode_resume_session`).
+  (`agentc_session_age_label()` + the opening line from
+  `agentc_session_summary()`); `Enter` switches via `AgcTuiApp::resume_session`
+  (`agentc_mode_resume_session`).
 
 `--continue`/`--resume` on a terminal open the same session picker before the
 first prompt (`AgcTuiApp::pick_session_on_start`); the mode opens the newest
@@ -466,15 +471,15 @@ same table as an extension's status callback. There is no privileged path into
 The registry validates and copies segments, then `agentc_status_snapshot()`
 sorts them by `(slot, priority, registration order)`. Bounds:
 
-| Bound | Value |
-| --- | --- |
-| live providers | 16 (`AGENTC_STATUS_MAX_PROVIDERS`) |
-| segments per snapshot | `AGENTC_STATUS_MAX_SEGMENTS` 24 |
-| segments per provider | `AGENTC_STATUS_MAX_PROVIDER_SEGMENTS` 8 |
-| provider text arena | `AGENTC_STATUS_ARENA_CAP` 1024 bytes |
+| Bound                 | Value                                            |
+| --------------------- | ------------------------------------------------ |
+| live providers        | 16 (`AGENTC_STATUS_MAX_PROVIDERS`)               |
+| segments per snapshot | `AGENTC_STATUS_MAX_SEGMENTS` 24                  |
+| segments per provider | `AGENTC_STATUS_MAX_PROVIDER_SEGMENTS` 8          |
+| provider text arena   | `AGENTC_STATUS_ARENA_CAP` 1024 bytes             |
 | text kept per segment | `AGENTC_STATUS_TEXT_MAX` 192 bytes, NUL included |
 
-`comp_footer()` owns everything visible: it joins one slot with ` | `,
+`comp_footer()` owns everything visible: it joins one slot with `|`,
 right-aligns the right slot, and clips both slots to the terminal width (the
 right slot wins a full row; the left slot is clipped first). A chatty provider
 can never wrap the row or move it. `tui_status_sync()` rebuilds the cached
@@ -658,8 +663,8 @@ would silently deny.
 
 **Mid-stream steer/interrupt e2e: landed in pass 2f (historical constraint below).**
 The production agent transport (`agentc_transport_http`) previously did not
-install the cancel predicate. *(As built, it does: `agentc_transport_http_set_cancel`
-and the `PACE` e2e; the text below records the pre-2f state.)* The production
+install the cancel predicate. _(As built, it does: `agentc_transport_http_set_cancel`
+and the `PACE` e2e; the text below records the pre-2f state.)_ The production
 agent transport did not install the
 HTTP cancel predicate (`agentc_http_set_cancel`), so `http_receive`'s
 `h->cancel` is NULL and its receive loop cannot abort on the agent's `cancel`

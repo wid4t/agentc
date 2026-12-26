@@ -1479,14 +1479,9 @@ int os_process_checkpoint(int pid, const char *dir, char *err, size_t errcap) {
 /* The restricted-token/low-integrity backend is deferred: the Windows import
  * slice has no advapi32 token APIs, so `os_sandbox_apply` and the sandboxed
  * spawns land fail-closed (a `boundary != none` spawn is denied with an
- * actionable message, never run unsandboxed). `os_realpath` is implemented
- * over CreateFileW + GetFinalPathNameByHandleW (GetFullPathNameW for a missing
- * leaf), so Layer-4 root checks resolve symlinks/junctions on Windows too. */
-/* Canonicalize an existing path through the kernel (CreateFileW +
- * GetFinalPathNameByHandleW resolves symlinks and junctions); a missing leaf
- * falls back to GetFullPathNameW, matching the Linux behavior. The \\?\
- * namespace prefix (and the \\?\UNC\ form) is stripped so the result compares
- * like a normal absolute path. */
+ * actionable message, never run unsandboxed). `os_realpath` resolves existing
+ * paths and the parent of a missing leaf through kernel handles. */
+/* Strip the \\?\ and \\?\UNC\ prefixes from kernel-resolved paths. */
 int os_realpath(const char *path, char *out, size_t cap) {
     if (path == NULL || path[0] == 0 || out == NULL || cap == 0)
         return -22;
@@ -1499,19 +1494,99 @@ int os_realpath(const char *path, char *out, size_t cap) {
     WinHandle h =
         CreateFileW(wp, 0, WIN_FILE_SHARE_READ | WIN_FILE_SHARE_WRITE | WIN_FILE_SHARE_DELETE, NULL,
                     WIN_OPEN_EXISTING, WIN_FILE_FLAG_BACKUP_SEMANTICS, NULL);
-    if (h != WIN_INVALID_HANDLE_VALUE) {
+    if (h == WIN_INVALID_HANDLE_VALUE) {
+        WinDWORD err = GetLastError();
+        if (err != WIN_ERROR_FILE_NOT_FOUND && err != WIN_ERROR_PATH_NOT_FOUND) {
+            agentc_free(wp);
+            return win_errno(err);
+        }
+        /* A dangling reparse point is not a missing leaf. */
+        h = CreateFileW(wp, 0, WIN_FILE_SHARE_READ | WIN_FILE_SHARE_WRITE | WIN_FILE_SHARE_DELETE,
+                        NULL, WIN_OPEN_EXISTING,
+                        WIN_FILE_FLAG_BACKUP_SEMANTICS | WIN_FILE_FLAG_OPEN_REPARSE_POINT, NULL);
+        if (h != WIN_INVALID_HANDLE_VALUE) {
+            CloseHandle(h);
+            agentc_free(wp);
+            return -22;
+        }
+        err = GetLastError();
+        if (err != WIN_ERROR_FILE_NOT_FOUND && err != WIN_ERROR_PATH_NOT_FOUND) {
+            agentc_free(wp);
+            return win_errno(err);
+        }
+        size_t len = 0, split = 0;
+        while (wp[len]) {
+            if (wp[len] == '\\' || wp[len] == '/')
+                split = len + 1;
+            len++;
+        }
+        if (split == len || (split == 0 && len >= 2 && wp[1] == ':')) {
+            agentc_free(wp);
+            return -22;
+        }
+        const u16 *leaf = wp + split;
+        if ((len - split == 1 && leaf[0] == '.') ||
+            (len - split == 2 && leaf[0] == '.' && leaf[1] == '.') ||
+            leaf[len - split - 1] == '.' || leaf[len - split - 1] == ' ') {
+            agentc_free(wp);
+            return -22;
+        }
+        for (size_t i = split; i < len; i++) {
+            if (wp[i] == ':' || wp[i] == '*' || wp[i] == '?') {
+                agentc_free(wp);
+                return -22;
+            }
+        }
+        u16 dot[2] = {'.', 0};
+        u16 *parent = dot;
+        u16 saved = 0;
+        if (split != 0) {
+            /* Keep a drive root's trailing separator. */
+            size_t end = split - 1;
+            if (end == 0 || (end >= 2 && wp[end - 1] == ':'))
+                end = split;
+            saved = wp[end];
+            wp[end] = 0;
+            parent = wp;
+        }
+        h = CreateFileW(parent, 0,
+                        WIN_FILE_SHARE_READ | WIN_FILE_SHARE_WRITE | WIN_FILE_SHARE_DELETE, NULL,
+                        WIN_OPEN_EXISTING, WIN_FILE_FLAG_BACKUP_SEMANTICS, NULL);
+        if (h == WIN_INVALID_HANDLE_VALUE) {
+            err = GetLastError();
+            agentc_free(wp);
+            return win_errno(err);
+        }
         WinDWORD n = GetFinalPathNameByHandleW(h, buf, (WinDWORD)(sizeof buf / sizeof buf[0]), 0);
         CloseHandle(h);
-        if (n > 0 && (size_t)n < sizeof buf / sizeof buf[0]) {
-            res = buf;
-            rn = n;
-        }
-    }
-    if (res == NULL) {
-        WinDWORD n = GetFullPathNameW(wp, (WinDWORD)(sizeof buf / sizeof buf[0]), buf, NULL);
         if (n == 0 || (size_t)n >= sizeof buf / sizeof buf[0]) {
             agentc_free(wp);
-            return -36; /* ERANGE */
+            return -36;
+        }
+        /* Restore the separator or first leaf character before appending. */
+        if (split != 0) {
+            size_t end = split - 1;
+            if (end == 0 || (end >= 2 && wp[end - 1] == ':'))
+                end = split;
+            wp[end] = saved;
+        }
+        rn = n;
+        if (rn && buf[rn - 1] != '\\')
+            buf[rn++] = '\\';
+        if (rn + len - split >= sizeof buf / sizeof buf[0]) {
+            agentc_free(wp);
+            return -36;
+        }
+        for (size_t i = split; i < len; i++)
+            buf[rn++] = wp[i];
+        buf[rn] = 0;
+        res = buf;
+    } else {
+        WinDWORD n = GetFinalPathNameByHandleW(h, buf, (WinDWORD)(sizeof buf / sizeof buf[0]), 0);
+        CloseHandle(h);
+        if (n == 0 || (size_t)n >= sizeof buf / sizeof buf[0]) {
+            agentc_free(wp);
+            return -36;
         }
         res = buf;
         rn = n;

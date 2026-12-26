@@ -34,6 +34,15 @@ bool editor_empty(const Editor *e);
 char *editor_take(Editor *e);
 /* Returns 1 when the user asked to submit (Enter), else 0. */
 int editor_key(Editor *e, const Key *k);
+typedef struct {
+    char name[256];
+    bool is_dir;
+    int score;
+} EditorFileMatch;
+/* Caller owns the match array; names containing token delimiters are excluded. */
+size_t editor_file_matches(const Editor *e, const char *dir, EditorFileMatch *out, size_t cap);
+bool editor_file_token(const Editor *e, size_t *start);
+void editor_file_select(Editor *e, const EditorFileMatch *match);
 void editor_complete(Editor *e, const char *dir);
 void editor_history_load(Editor *e, const char *path);
 void editor_history_append(Editor *e, const char *path, const char *text);

@@ -892,31 +892,20 @@ int agentc_main(int argc, char **argv) {
         if ((agentc_streq(provider, cfg_prov) || dm) && api_ok)
             model = cfg->default_model;
     }
-    /* --refresh-models must refresh the provider's list even when the configured
-     * model already resolves; auto-pick stays inert for a selected model. A
-     * virtual-model alias is self-describing: treat it as known so auto-pick does
-     * not discover or register a redundant dynamic row for it. */
-    bool model_known =
-        model && (agentc_model_find(provider, model) != NULL ||
-                  agentc_model_find_virtual(model) != NULL);
-    if (refresh_models || !model || !model_known) {
-        /* discover (cache first, then the network unless --offline); the return
-         * value is informational here because the static catalog stands in when
-         * a provider (Codex) has no listing. */
-        (void)agentc_setup_discover(cfg, provider, true, offline, refresh_models);
-        if (!model) {
-            const AgcModel *all[2048];
-            size_t n = agentc_model_filter(provider, prov->api, all, 1024);
-            if (n)
-                model = all[0]->id;
-        }
-        if (model && !agentc_model_find(provider, model) &&
-            !agentc_model_find_virtual(model)) {
-            const char *eff = agentc_setup_base_url(cfg, provider, base_url_flag);
-            if (!eff)
-                eff = prov->default_base_url;
-            agentc_model_register_dynamic(provider, model, prov->api, eff, 0, 0, false, false);
-        }
+    /* Refresh the current provider while preserving an explicit or default model.
+     * Discovery loads the cache first and leaves it in place on failure. */
+    (void)agentc_setup_discover(cfg, provider, true, offline, true);
+    if (!model) {
+        const AgcModel *all[2048];
+        size_t n = agentc_model_filter(provider, prov->api, all, 1024);
+        if (n)
+            model = all[0]->id;
+    }
+    if (model && !agentc_model_find(provider, model) && !agentc_model_find_virtual(model)) {
+        const char *eff = agentc_setup_base_url(cfg, provider, base_url_flag);
+        if (!eff)
+            eff = prov->default_base_url;
+        agentc_model_register_dynamic(provider, model, prov->api, eff, 0, 0, false, false);
     }
     if (!model || !model[0]) {
         agentc_logf(3, "no model selected for %s; pass --model or run `agentc setup`", provider);

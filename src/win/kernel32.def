@@ -17,6 +17,7 @@ EXPORTS
     FreeLibrary
     GetCommandLineW
     GetConsoleMode
+    GetConsoleOutputCP
     GetConsoleScreenBufferInfo
     GetCurrentDirectoryW
     GetEnvironmentStringsW
@@ -44,6 +45,7 @@ EXPORTS
     RemoveDirectoryW
     SetConsoleCtrlHandler
     SetConsoleMode
+    SetConsoleOutputCP
     SetCurrentDirectoryW
     SetEndOfFile
     SetFilePointerEx

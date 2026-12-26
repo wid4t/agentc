@@ -240,13 +240,14 @@ static bool read_line(const char *prompt, char *buf, size_t cap) {
     return true;
 }
 
-/* Read a secret without echo. `required` rejects an empty line; otherwise an
+/* Read a credential with interactive echo. `required` rejects an empty line; otherwise an
  * empty line yields an empty buffer (an optional credential). Returns false on
  * EOF/quit, or when `required` and nothing was typed. */
 static bool read_secret_line(const char *prompt, char *buf, size_t cap, bool required) {
     agentc_out(prompt, agentc_strlen(prompt));
     void *saved = NULL;
     bool raw = os_tty_raw(0, &saved) == 0;
+    bool echo = raw && os_tty_isatty(0) && os_tty_isatty(1);
     /* The pending-CR flag is only meaningful while the input byte contract
      * holds: a console in cooked mode translates CR to NL, while a pipe/file
      * delivers its bytes as-is, so a flag set under one contract would swallow
@@ -283,10 +284,15 @@ static bool read_secret_line(const char *prompt, char *buf, size_t cap, bool req
         }
         if ((c == 8 || c == 127) && n > 0) {
             n--;
+            if (echo)
+                agentc_out_raw("\b \b", 3);
             continue;
         }
-        if (n + 1 < cap)
+        if (n + 1 < cap) {
             buf[n++] = (char)c;
+            if (echo && c >= 32 && c != 127)
+                agentc_out(&c, 1);
+        }
     }
     buf[n] = 0;
     if (raw) {
@@ -365,7 +371,8 @@ static void choose_model(const AgcConfig *cfg, const char *provider, bool offlin
             agentc_snprintf(descs[i], sizeof descs[i], "alias -> %s",
                             list[i]->route ? list[i]->route : "?");
         else
-            agentc_snprintf(descs[i], sizeof descs[i], "%s%s", list[i]->reasoning ? "reasoning" : "",
+            agentc_snprintf(descs[i], sizeof descs[i], "%s%s",
+                            list[i]->reasoning ? "reasoning" : "",
                             agentc_model_is_static(list[i])
                                 ? (list[i]->reasoning ? "  static" : "static")
                                 : (agentc_model_is_dynamic(list[i])
@@ -479,6 +486,7 @@ int agentc_setup_onboard(AgcConfig **cfgp, const char *base_url_flag, bool offli
     char provider[AGENTC_CONFIG_GENERIC_NAME_MAX + 1] = "";
     char model[160] = "";
     char key[512] = "";
+    int auth_rc;
 
     if (choice == 1) {
         agentc_snprintf(provider, sizeof provider, "ollama");
@@ -491,8 +499,8 @@ int agentc_setup_onboard(AgcConfig **cfgp, const char *base_url_flag, bool offli
         agentc_snprintf(provider, sizeof provider, "ollama-cloud");
         if (!read_secret("Ollama Cloud API key: ", key, sizeof key))
             return 1;
-        if (agentc_auth_set_key(provider, key) != 0) {
-            agentc_logf(3, "cannot write auth.jsonc");
+        if ((auth_rc = agentc_auth_set_key(provider, key)) != 0) {
+            agentc_logf(3, "cannot write auth.jsonc (errno %d)", auth_rc);
             return 1;
         }
         choose_model(cfg, provider, offline, model, sizeof model);
@@ -523,8 +531,8 @@ int agentc_setup_onboard(AgcConfig **cfgp, const char *base_url_flag, bool offli
             if (!read_secret(anthropic ? "Anthropic API key: " : "OpenAI API key: ", key,
                              sizeof key))
                 return 1;
-            if (agentc_auth_set_key(provider, key) != 0) {
-                agentc_logf(3, "cannot write auth.jsonc");
+            if ((auth_rc = agentc_auth_set_key(provider, key)) != 0) {
+                agentc_logf(3, "cannot write auth.jsonc (errno %d)", auth_rc);
                 return 1;
             }
         }
@@ -577,8 +585,8 @@ int agentc_setup_onboard(AgcConfig **cfgp, const char *base_url_flag, bool offli
             agentc_snprintf(provider, sizeof provider, "%s", preset[p - 1]->name);
             if (!read_secret("API key: ", key, sizeof key))
                 return 1;
-            if (agentc_auth_set_key(provider, key) != 0) {
-                agentc_logf(3, "cannot write auth.jsonc");
+            if ((auth_rc = agentc_auth_set_key(provider, key)) != 0) {
+                agentc_logf(3, "cannot write auth.jsonc (errno %d)", auth_rc);
                 return 1;
             }
         } else {
@@ -587,8 +595,8 @@ int agentc_setup_onboard(AgcConfig **cfgp, const char *base_url_flag, bool offli
             if (row->needs_key) {
                 if (!read_secret("API key: ", key, sizeof key))
                     return 1;
-                if (agentc_auth_set_key(provider, key) != 0) {
-                    agentc_logf(3, "cannot write auth.jsonc");
+                if ((auth_rc = agentc_auth_set_key(provider, key)) != 0) {
+                    agentc_logf(3, "cannot write auth.jsonc (errno %d)", auth_rc);
                     return 1;
                 }
             }
@@ -598,8 +606,8 @@ int agentc_setup_onboard(AgcConfig **cfgp, const char *base_url_flag, bool offli
         agentc_snprintf(provider, sizeof provider, "google");
         if (!read_secret("Google Gemini API key: ", key, sizeof key))
             return 1;
-        if (agentc_auth_set_key(provider, key) != 0) {
-            agentc_logf(3, "cannot write auth.jsonc");
+        if ((auth_rc = agentc_auth_set_key(provider, key)) != 0) {
+            agentc_logf(3, "cannot write auth.jsonc (errno %d)", auth_rc);
             return 1;
         }
         choose_model(cfg, provider, offline, model, sizeof model);
@@ -627,8 +635,8 @@ int agentc_setup_onboard(AgcConfig **cfgp, const char *base_url_flag, bool offli
             return 1;
         if (!read_secret_line("API key (empty for none): ", key, sizeof key, false))
             return 1;
-        if (key[0] && agentc_auth_set_key(provider, key) != 0) {
-            agentc_logf(3, "cannot write auth.jsonc");
+        if (key[0] && (auth_rc = agentc_auth_set_key(provider, key)) != 0) {
+            agentc_logf(3, "cannot write auth.jsonc (errno %d)", auth_rc);
             return 1;
         }
         if (agentc_config_setup_set_provider(provider, custom_base) != 0) {

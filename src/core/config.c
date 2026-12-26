@@ -126,7 +126,40 @@ int agentc_mkdir_parents(const char *path) {
     if (n >= sizeof buf)
         return -36; /* ENAMETOOLONG */
     agentc_memcpy(buf, path, n + 1);
-    for (size_t i = 1; i < n; i++) {
+    size_t start = 1;
+#if defined(_WIN32) || defined(__MINGW32__)
+    for (size_t i = 0; i < n; i++) {
+        if (buf[i] == '\\')
+            buf[i] = '/';
+    }
+    size_t root = 0;
+    bool unc = n >= 2 && buf[0] == '/' && buf[1] == '/';
+    if (n >= 4 && unc && buf[2] == '?' && buf[3] == '/') {
+        root = 4;
+        unc = n >= 8 && (buf[4] == 'U' || buf[4] == 'u') && (buf[5] == 'N' || buf[5] == 'n') &&
+              (buf[6] == 'C' || buf[6] == 'c') && buf[7] == '/';
+        if (unc)
+            root = 8;
+    } else if (unc) {
+        root = 2;
+    }
+    if (unc) {
+        /* The server and share are an existing root, not directories to create. */
+        for (int part = 0; part < 2; part++) {
+            while (root < n && buf[root] != '/')
+                root++;
+            if (root == n)
+                return 0;
+            root++;
+        }
+        start = root;
+    } else if (n >= root + 3 &&
+               ((buf[root] >= 'A' && buf[root] <= 'Z') || (buf[root] >= 'a' && buf[root] <= 'z')) &&
+               buf[root + 1] == ':' && buf[root + 2] == '/') {
+        start = root + 3;
+    }
+#endif
+    for (size_t i = start; i < n; i++) {
         if (buf[i] != '/')
             continue;
         buf[i] = 0;
@@ -505,8 +538,7 @@ static int setup_root_ok(const char *path, const char *old, size_t olen, AgcJson
     if (old == NULL || olen == 0)
         return 0; /* absent/empty: fresh write */
     if (agentc_json_type(root) != AGENTC_JSON_OBJ) {
-        agentc_logf(3, "config: %s is not a readable JSON object; refusing to rewrite it",
-                    path);
+        agentc_logf(3, "config: %s is not a readable JSON object; refusing to rewrite it", path);
         return -22; /* EINVAL: never destroy a file we cannot merge */
     }
     return 0;
@@ -654,8 +686,8 @@ int agentc_config_setup_set_provider(const char *id, const char *base_url) {
         agentc_json_arena_free(ja);
         return sr; /* EIO/EINVAL: never destroy a file we cannot merge */
     }
-    AgcJson *oldprov = agentc_json_type(root) == AGENTC_JSON_OBJ ? agentc_json_get(root, "providers")
-                                                                 : NULL;
+    AgcJson *oldprov =
+        agentc_json_type(root) == AGENTC_JSON_OBJ ? agentc_json_get(root, "providers") : NULL;
     /* The loader caps the generic provider table; refuse rather than report
      * success for an entry it would silently drop. An update of an existing id
      * is always allowed. */
@@ -756,6 +788,10 @@ static const char *agentc_user_root(char *buf, size_t cap, const char *xdg_env,
             return NULL;
     } else {
         const char *h = agentc_env_get("HOME");
+#if defined(_WIN32) || defined(__MINGW32__)
+        if (!h || !h[0])
+            h = agentc_env_get("USERPROFILE");
+#endif
         if (!h || !h[0])
             return NULL;
         int n = agentc_snprintf(root, sizeof root, "%s/%s", h, home_rel);
@@ -906,8 +942,8 @@ static void set_model_route(AgcConfig *c, const char *alias, const char *provide
     }
     if (c->nmodel_routes >= AGENTC_CONFIG_MODELS_MAX)
         return;
-    c->model_routes = agentc_realloc(c->model_routes,
-                                     (c->nmodel_routes + 1) * sizeof *c->model_routes);
+    c->model_routes =
+        agentc_realloc(c->model_routes, (c->nmodel_routes + 1) * sizeof *c->model_routes);
     c->model_routes[c->nmodel_routes].alias = agentc_strdup(alias);
     c->model_routes[c->nmodel_routes].provider = agentc_strdup(provider);
     c->model_routes[c->nmodel_routes].model = agentc_strdup(model);

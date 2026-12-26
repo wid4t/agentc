@@ -119,11 +119,13 @@ static int key_to_bytes(const WinKeyEventRecord *k, u16 *pending_high, u8 *out) 
     int n = 0;
     u32 cp = (u32)k->uChar.UnicodeChar;
     int mod = mod_from(k);
-    bool alt = (mod & 2) != 0;
+    bool alt = ((mod - 1) & 2) != 0;
     bool ctrl = (k->dwControlKeyState & (WIN_LEFT_CTRL_PRESSED | WIN_RIGHT_CTRL_PRESSED)) != 0;
+    bool altgr = (k->dwControlKeyState & (WIN_RIGHT_ALT_PRESSED | WIN_LEFT_CTRL_PRESSED)) ==
+                 (WIN_RIGHT_ALT_PRESSED | WIN_LEFT_CTRL_PRESSED);
     u16 vk = k->wVirtualKeyCode;
 
-    if (vk == 0x09 && (mod & 1)) { /* shift+tab */
+    if (vk == 0x09 && ((mod - 1) & 1)) { /* shift+tab */
         out[0] = 0x1b;
         out[1] = '[';
         out[2] = 'Z';
@@ -173,6 +175,16 @@ static int key_to_bytes(const WinKeyEventRecord *k, u16 *pending_high, u8 *out) 
     default:
         break;
     }
+
+    if (ctrl && !alt && vk >= 'A' && vk <= 'Z' && cp >= 0x20 && cp <= 0x7E) {
+        *pending_high = 0;
+        out[0] = (u8)(vk - 'A' + 1);
+        return 1;
+    }
+
+    /* AltGr produces text with right Alt and left Ctrl set. */
+    if (altgr && cp >= 0x20 && cp != 0x7F)
+        alt = false;
 
     if (cp != 0) {
         if (cp == 0x0D) {
@@ -285,6 +297,8 @@ struct win_tty_saved {
     WinHandle out;
     WinDWORD in_mode;
     WinDWORD out_mode;
+    WinUINT out_cp;
+    bool changed_out_cp;
     bool have_in;
     bool have_out;
 };
@@ -316,7 +330,24 @@ int os_tty_raw(int fd, void **saved) {
     if (!have_in && !have_out)
         return -25; /* ENOTTY */
 
+    WinUINT out_cp = 0;
+    bool changed_out_cp = false;
+    if (have_out) {
+        out_cp = GetConsoleOutputCP();
+        if (out_cp == 0)
+            return -5; /* EIO */
+        if (out_cp != 65001) {
+            if (!SetConsoleOutputCP(65001)) {
+                int err = win_errno(GetLastError());
+                return err < 0 ? err : -5;
+            }
+            changed_out_cp = true;
+        }
+    }
+
     struct win_tty_saved *st = agentc_alloc(sizeof *st);
+    st->out_cp = out_cp;
+    st->changed_out_cp = changed_out_cp;
     st->in = in;
     st->out = out;
     st->in_mode = im;
@@ -349,6 +380,9 @@ int os_tty_restore(int fd, void *saved) {
         SetConsoleMode(st->in, st->in_mode);
     if (st->have_out)
         SetConsoleMode(st->out, st->out_mode);
+    /* Do not overwrite a code page changed by another console participant. */
+    if (st->changed_out_cp && GetConsoleOutputCP() == 65001)
+        SetConsoleOutputCP(st->out_cp);
     agentc_free(st);
     return 0;
 }

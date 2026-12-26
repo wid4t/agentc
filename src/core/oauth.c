@@ -22,6 +22,7 @@
 #include "net.h"
 #include "wire.h"
 #include "oauth.h"
+#include "base/out.h"
 
 /* file helpers from config.c (not part of a frozen header) */
 char *agentc_read_file_owned(const char *path, size_t *len);
@@ -1220,10 +1221,42 @@ bool agentc_oauth_parse_pasted_code(const char *in, size_t n, char *code, size_t
 
 /* Drain one chunk of stdin and, once a whole line (or EOF) has arrived, parse
  * it. Returns true when a usable code was found. */
-static bool stdin_take_code(AgcBuf *buf, bool *eof, char *code, size_t ccap, char *state,
-                            size_t scap) {
+static bool stdin_take_code(AgcBuf *buf, bool *eof, bool *too_long, char *code, size_t ccap,
+                            char *state, size_t scap) {
     u8 tmp[1024];
     int n = os_read(0, tmp, sizeof tmp);
+#if defined(_WIN32) || defined(__MINGW32__)
+    if (os_tty_isatty(0) && n > 0) {
+        for (int i = 0; i < n; i++) {
+            u8 c = tmp[i];
+            if (c == '\r' || c == '\n') {
+                agentc_outs("\n");
+                bool ok = agentc_oauth_parse_pasted_code((const char *)buf->p, buf->len, code, ccap,
+                                                         state, scap);
+                agentc_buf_clear(buf);
+                return ok;
+            }
+            if (c == '\b' || c == 127) {
+                if (buf->len) {
+                    do {
+                        buf->len--;
+                    } while (buf->len && (buf->p[buf->len] & 0xc0) == 0x80);
+                    agentc_out_raw("\b \b", 3);
+                }
+            } else if (c >= 32) {
+                if (buf->len == 16384) {
+                    *too_long = true;
+                    return false;
+                }
+                agentc_buf_push(buf, &c, 1);
+                agentc_out(&c, 1);
+            }
+        }
+        return false;
+    }
+#else
+    (void)too_long;
+#endif
     if (n == 0)
         *eof = true;
     else if (n > 0)
@@ -1383,6 +1416,7 @@ static int oauth_login_impl(const char *provider, bool manual) {
         i64 deadline = oauth_now_ms() + OAUTH_CALLBACK_TIMEOUT_MS;
         AgcBuf paste_buf = {0};
         bool stdin_eof = false;
+        bool paste_too_long = false;
         int server_tries = 0;
         while (!code[0]) {
             i64 left = deadline - oauth_now_ms();
@@ -1453,12 +1487,17 @@ static int oauth_login_impl(const char *provider, bool manual) {
                 }
             }
             if (in_idx >= 0 && (pfds[in_idx].revents & (OS_POLLIN | OS_POLLHUP))) {
-                if (stdin_take_code(&paste_buf, &stdin_eof, code, sizeof code, got_state,
-                                    sizeof got_state)) {
+                if (stdin_take_code(&paste_buf, &stdin_eof, &paste_too_long, code, sizeof code,
+                                    got_state, sizeof got_state)) {
                     if (!got_state[0] || agentc_streq(got_state, state))
                         break;
                     rc = -1;
                     set_err("oauth state mismatch");
+                    break;
+                }
+                if (paste_too_long) {
+                    rc = -1;
+                    set_err("pasted oauth input exceeds 16384 bytes");
                     break;
                 }
             }

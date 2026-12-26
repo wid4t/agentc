@@ -127,6 +127,10 @@ bool agentc_trust_widen_clamp(void) {
 static int canon_path(const char *in, char *out, size_t cap) {
     if (!in || !in[0])
         return -22;
+#if defined(_WIN32) || defined(__MINGW32__)
+    /* Windows resolves relative paths itself, including drive and UNC paths. */
+    return os_realpath(in, out, cap);
+#else
     char abs[PATH_MAX_];
     if (in[0] != '/') {
         char cwd[PATH_MAX_];
@@ -176,6 +180,7 @@ static int canon_path(const char *in, char *out, size_t cap) {
     if (n <= 0 || (size_t)n >= cap)
         return -36;
     return 0;
+#endif
 }
 
 /* is `child` equal to or under `root`? both must already be canonical. */
@@ -183,18 +188,47 @@ static bool under_root(const char *child, const char *root) {
     if (!child || !root || !root[0])
         return false;
     size_t rl = agentc_strlen(root);
-    while (rl > 1 && root[rl - 1] == '/')
+    while (rl > 1 && (root[rl - 1] == '/'
+#if defined(_WIN32) || defined(__MINGW32__)
+                      || root[rl - 1] == '\\'
+#endif
+                      ))
         rl--;
     size_t cl = agentc_strlen(child);
     if (cl < rl)
         return false;
+#if defined(_WIN32) || defined(__MINGW32__)
+    for (size_t i = 0; i < rl; i++) {
+        char a = child[i], b = root[i];
+        if (a == '\\')
+            a = '/';
+        if (b == '\\')
+            b = '/';
+        /* Only drive letters are unconditionally case-insensitive.  Directory
+         * names can be case-sensitive on Windows; kernel-resolved spelling is
+         * required for all other components. */
+        if (i == 0 && rl > 1 && root[1] == ':' && child[1] == ':') {
+            if (a >= 'A' && a <= 'Z')
+                a += 'a' - 'A';
+            if (b >= 'A' && b <= 'Z')
+                b += 'a' - 'A';
+        }
+        if (a != b)
+            return false;
+    }
+#else
     if (!agentc_str_eq(child, rl, root, rl))
         return false;
+#endif
     if (cl == rl)
         return true;
     if (rl == 1 && root[0] == '/')
         return true;
-    return child[rl] == '/';
+    return child[rl] == '/'
+#if defined(_WIN32) || defined(__MINGW32__)
+           || child[rl] == '\\'
+#endif
+        ;
 }
 
 static bool path_under_any(const AgcTrustEnv *e, const char *path) {
@@ -216,10 +250,14 @@ static bool path_under_tmp(const char *path) {
         tmp = "/tmp";
     char rt[PATH_MAX_];
     if (os_realpath(tmp, rt, sizeof rt) != 0) {
+#if defined(_WIN32) || defined(__MINGW32__)
+        return false;
+#else
         size_t n = agentc_strlen(tmp);
         if (n + 1 > sizeof rt)
             return false;
         agentc_memcpy(rt, tmp, n + 1);
+#endif
     }
     return under_root(path, rt);
 }
@@ -902,8 +940,7 @@ static int narrow_impl(const AgcTrustEnv *parent, const AgcTrustEnv *req, AgcTru
     /* S3: policy_id selects the approval backend and is parent-owned. A child
      * may repeat the parent's id but never choose its own; a differing value is
      * a widening attempt. The clone already carries the parent's id. */
-    if (req->policy_id &&
-        !(parent->policy_id && agentc_streq(parent->policy_id, req->policy_id))) {
+    if (req->policy_id && !(parent->policy_id && agentc_streq(parent->policy_id, req->policy_id))) {
         if (!clamp) {
             agentc_trust_env_free(out);
             return widen_err(err, cap, "policy_id");

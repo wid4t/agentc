@@ -19,12 +19,14 @@
 #include "core/tools/engine.h"
 #include "app/setup.h"
 #include "session.h"
+#include "wire.h"
 
 /* internal helpers (not in the frozen headers) */
 void agentc_test_setenv(const char *name, const char *value);
 void agentc_test_clearenv(void);
 void agentc_rm_rf(const char *path);
 int agentc_write_file_atomic(const char *path, const void *data, size_t len, int mode);
+char *agentc_read_file_owned(const char *path, size_t *len);
 /* test-only hook into the TUI startup banner printer (src/tui/tui.c) */
 void agentc_tui_test_print_banner(AgcTuiTest *t);
 /* test-only hook into the TUI startup prompt/picker policy (src/tui/tui.c) */
@@ -798,12 +800,10 @@ static void test_model_alias(void) {
     agentc_tui_test_set_agent(t, a);
     agentc_tui_test_feed(t, "/model tui-fast\r", 16);
     check("alias_set", contains(agentc_tui_test_screen(t), "model: tui-fast"));
-    check("alias_route",
-          contains(agentc_tui_test_screen(t), "alias -> ollama/llama3.2"));
+    check("alias_route", contains(agentc_tui_test_screen(t), "alias -> ollama/llama3.2"));
     agentc_tui_test_feed(t, "/model\r", 7);
     check("alias_picker_row", contains(agentc_tui_test_screen(t), "tui-fast"));
-    check("alias_picker_label",
-          contains(agentc_tui_test_screen(t), "alias -> ollama/llama3.2"));
+    check("alias_picker_label", contains(agentc_tui_test_screen(t), "alias -> ollama/llama3.2"));
     agentc_tui_test_feed(t, "\r", 1);
     check("alias_pick_accept", contains(agentc_tui_test_screen(t), "model: tui-fast"));
     agentc_tui_test_feed(t, "/model gpt-5\r", 13);
@@ -812,6 +812,73 @@ static void test_model_alias(void) {
     agentc_tui_test_free(t);
     agentc_agent_free(a);
     agentc_model_clear_virtual(); /* keep the shared registry clean */
+}
+
+static void test_model_save_default(void) {
+    const char *path = TUI_CONF "/abird/agentc/setup.jsonc";
+    const char *seed =
+        "{\"default_provider\":\"openai\",\"default_model\":\"old\",\"theme\":\"light\"}\n";
+    const AgcProvider *prov = agentc_setup_provider("ollama");
+    AgcAgent *a = prov ? agentc_agent_new(prov, "llama3.2") : NULL;
+    check("model_save_agent", a != NULL);
+    if (!a)
+        return;
+    agentc_model_clear_virtual();
+    agentc_model_register_virtual("save-target", "ollama", "llama3.2");
+    tui_wf_text(path, seed);
+
+    AgcTuiTest *t = agentc_tui_test_new(100, 18);
+    agentc_tui_test_set_agent(t, a);
+    agentc_tui_test_feed(t, "/model\r", 7);
+    check("model_save_hint", contains(agentc_tui_test_screen(t), "Ctrl+S: save default"));
+    agentc_tui_test_feed(t, "save-target\r", 12);
+    const AgcTranscript *tr = agentc_agent_transcript(a);
+    check("model_enter_selects", tr && agentc_streq(tr->model, "save-target"));
+    size_t len = 0;
+    char *text = agentc_read_file_owned(path, &len);
+    check("model_enter_no_save", text && agentc_streq(text, seed));
+    agentc_free(text);
+
+    agentc_tui_test_feed(t, "/model\r", 7);
+    agentc_tui_test_feed(t, "zzzznomatch\x13", 12);
+    check("model_save_empty_stays_open", contains(agentc_tui_test_screen(t), "(no matches)"));
+    text = agentc_read_file_owned(path, &len);
+    check("model_save_empty_no_write", text && agentc_streq(text, seed));
+    agentc_free(text);
+    agentc_tui_test_feed(t, "\x1b", 1);
+    agentc_tui_test_tick(t, 60);
+
+    agentc_tui_test_feed(t, "/model\r", 7);
+    agentc_tui_test_feed(t, "save-target\x13", 12);
+    tr = agentc_agent_transcript(a);
+    check("model_save_selects", tr && agentc_streq(tr->model, "save-target"));
+    check("model_save_notice",
+          contains(agentc_tui_test_screen(t), "default model saved: save-target"));
+    text = agentc_read_file_owned(path, &len);
+    AgcJsonArena *ja = agentc_json_arena_new(0);
+    AgcJson *root = text ? agentc_json_parse_in(ja, text, len) : NULL;
+    check("model_save_persisted",
+          root && agentc_streq(agentc_json_get_str(root, "default_provider"), "ollama") &&
+              agentc_streq(agentc_json_get_str(root, "default_model"), "save-target") &&
+              agentc_streq(agentc_json_get_str(root, "theme"), "light"));
+    agentc_json_arena_free(ja);
+    agentc_free(text);
+
+    tui_wf_text(path, "{broken");
+    agentc_tui_test_feed(t, "/model\r", 7);
+    agentc_tui_test_feed(t, "save-target\x13", 12);
+    tr = agentc_agent_transcript(a);
+    check(
+        "model_save_failure_session",
+        tr && agentc_streq(tr->model, "save-target") &&
+            contains(agentc_tui_test_screen(t), "model selected for session; cannot save default"));
+    text = agentc_read_file_owned(path, &len);
+    check("model_save_failure_no_overwrite", text && agentc_streq(text, "{broken"));
+    agentc_free(text);
+    (void)os_unlink(path);
+    agentc_tui_test_free(t);
+    agentc_agent_free(a);
+    agentc_model_clear_virtual();
 }
 
 /* C6: an alias longer than the 47-byte label buffer must still round-trip
@@ -1634,6 +1701,58 @@ static void test_completion(void) {
     AgcTuiTest *t = agentc_tui_test_new(48, 6);
     agentc_tui_test_feed(t, "@sr\t", 4);
     dump("completion", t);
+    agentc_tui_test_free(t);
+
+    tui_wf_text(TUI_PROJ "/autocomplete/alpha.txt", "");
+    tui_wf_text(TUI_PROJ "/autocomplete/alpine.txt", "");
+    tui_wf_text(TUI_PROJ "/autocomplete/folder/nested.txt", "");
+    tui_wf_text(TUI_PROJ "/autocomplete/al bad.txt", "");
+
+    Editor e;
+    EditorFileMatch matches[8];
+    editor_init(&e);
+    editor_set(&e, "@al");
+    size_t n = editor_file_matches(&e, TUI_PROJ "/autocomplete", matches, 8);
+    check("file_candidates", n == 2 && agentc_streq(matches[0].name, "alpha.txt") &&
+                                 agentc_streq(matches[1].name, "alpine.txt"));
+    editor_set(&e, "before @autocomplete/alZZ after");
+    e.cur = e.sel = agentc_strlen("before @autocomplete/al");
+    if (n)
+        editor_file_select(&e, &matches[0]);
+    check("file_select_surrounding_text",
+          n == 2 && agentc_streq(editor_text(&e), "before @autocomplete/alpha.txt after") &&
+              e.cur == agentc_strlen("before @autocomplete/alpha.txt"));
+    editor_free(&e);
+
+    t = agentc_tui_test_new(100, 16);
+    const char *prefix = "@" TUI_PROJ "/autocomplete/al";
+    agentc_tui_test_feed(t, prefix, agentc_strlen(prefix));
+    const char *screen = agentc_tui_test_screen(t);
+    check("file_menu_candidates", contains(screen, "alpha.txt") && contains(screen, "alpine.txt") &&
+                                      !contains(screen, "al bad.txt"));
+    agentc_tui_test_feed(t, "\x1b[B", 3);
+    agentc_tui_test_feed(t, "\r", 1);
+    check("file_menu_down_enter",
+          agentc_streq(agentc_tui_test_editor_text(t), "@" TUI_PROJ "/autocomplete/alpine.txt"));
+    check("file_menu_file_closes", !contains(agentc_tui_test_screen(t), "alpha.txt"));
+    agentc_tui_test_free(t);
+
+    t = agentc_tui_test_new(100, 16);
+    prefix = "@" TUI_PROJ "/autocomplete/fo";
+    agentc_tui_test_feed(t, prefix, agentc_strlen(prefix));
+    check("file_menu_directory", contains(agentc_tui_test_screen(t), "folder") &&
+                                     contains(agentc_tui_test_screen(t), "directory"));
+    agentc_tui_test_feed(t, "\t", 1);
+    check("file_menu_directory_tab",
+          agentc_streq(agentc_tui_test_editor_text(t), "@" TUI_PROJ "/autocomplete/folder/"));
+    check("file_menu_directory_children", contains(agentc_tui_test_screen(t), "nested.txt"));
+    agentc_tui_test_feed(t, "\x1b", 1);
+    agentc_tui_test_tick(t, 60);
+    check("file_menu_escape",
+          agentc_streq(agentc_tui_test_editor_text(t), "@" TUI_PROJ "/autocomplete/folder/") &&
+              !contains(agentc_tui_test_screen(t), "nested.txt"));
+    agentc_tui_test_feed(t, "n", 1);
+    check("file_menu_reopens", contains(agentc_tui_test_screen(t), "nested.txt"));
     agentc_tui_test_free(t);
 }
 
@@ -2581,6 +2700,7 @@ int agentc_main(int argc, char **argv) {
     test_new_and_compact();
     test_fork_and_tree();
     test_model_alias();
+    test_model_save_default();
     test_model_alias_long();
     test_picker_no_match();
     test_picker_paste_filter();

@@ -214,10 +214,9 @@ int agentc_main(int argc, char **argv) {
         check("json.hosts_write", agentc_trust_to_json(&he, &hb) == 0);
         check("json.hosts_read",
               agentc_trust_from_json((char *)hb.p, hb.len, &hrt, herr, sizeof herr) == 0);
-        check("json.hosts_roundtrip",
-              env_eq(&he, &hrt) && hrt.nhosts == 2 &&
-                  agentc_streq(hrt.hosts[0], "*.example.com") &&
-                  agentc_streq(hrt.hosts[1], "localhost"));
+        check("json.hosts_roundtrip", env_eq(&he, &hrt) && hrt.nhosts == 2 &&
+                                          agentc_streq(hrt.hosts[0], "*.example.com") &&
+                                          agentc_streq(hrt.hosts[1], "localhost"));
         agentc_buf_free(&hb);
         agentc_trust_env_free(&hrt);
         agentc_trust_env_free(&he);
@@ -480,6 +479,32 @@ int agentc_main(int argc, char **argv) {
     check("path.outside", !agentc_trust_path_ok(&e, "/etc/hosts", true));
     check("path.dotdot", !agentc_trust_path_ok(&e, "/etc/../etc/hosts", true));
     check("path.read_outside_workspace", agentc_trust_path_ok(&e, "/etc/hosts", false));
+#if defined(_WIN32) || defined(__MINGW32__)
+    {
+        char root[4200], absolute[4200], sibling[4200], nested[4200];
+        char relative_real[4096], absolute_real[4096], leaf[4200];
+        agentc_snprintf(root, sizeof root, "%s/tests", cwd);
+        agentc_snprintf(absolute, sizeof absolute, "%s/tests/trust_test.c", cwd);
+        agentc_snprintf(sibling, sizeof sibling, "%s/tests-sibling", cwd);
+        agentc_snprintf(leaf, sizeof leaf, "tests/agentc-trust-missing-%d", os_getpid());
+        agentc_snprintf(nested, sizeof nested, "%s/agentc-trust-missing-%d/leaf", root,
+                        os_getpid());
+        AgcTrustEnv we;
+        agentc_trust_default(&we, root);
+        check("win_path.realpath_existing",
+              os_realpath("tests/trust_test.c", relative_real, sizeof relative_real) == 0 &&
+                  os_realpath(absolute, absolute_real, sizeof absolute_real) == 0 &&
+                  agentc_streq(relative_real, absolute_real));
+        check("win_path.relative_file", agentc_trust_path_ok(&we, "tests/trust_test.c", true));
+        check("win_path.absolute_file", agentc_trust_path_ok(&we, absolute, true));
+        check("win_path.sibling_boundary", !agentc_trust_path_ok(&we, sibling, true));
+        check("win_path.new_leaf", agentc_trust_path_ok(&we, leaf, true));
+        agentc_snprintf(leaf, sizeof leaf, "tests/data/agentc-trust-missing-%d", os_getpid());
+        check("win_path.nested_parent", agentc_trust_path_ok(&we, leaf, true));
+        check("win_path.missing_parent", !agentc_trust_path_ok(&we, nested, true));
+        agentc_trust_env_free(&we);
+    }
+#endif
     agentc_free((void *)e.hosts[0]);
     agentc_free((void *)e.hosts);
     e.hosts = NULL;
@@ -520,8 +545,7 @@ int agentc_main(int argc, char **argv) {
                 AGENTC_NET_DENY, 0);
         agentc_trust_filter_tools(&fe, ft, &nt);
         check("filter.ro", nt == 5 && agentc_streq(ft[0].name, "read") &&
-                               agentc_streq(ft[1].name, "ls") &&
-                               agentc_streq(ft[2].name, "grep") &&
+                               agentc_streq(ft[1].name, "ls") && agentc_streq(ft[2].name, "grep") &&
                                agentc_streq(ft[3].name, "find") &&
                                agentc_streq(ft[4].name, "ext__inspect"));
 
@@ -745,7 +769,7 @@ int agentc_main(int argc, char **argv) {
         AgcTrustDecision n1, n2;
         (void)agentc_trust_gate(&ae, &nc, &n1);
         check("memo.narrow_first", n1.decision == AGENTC_DEC_ALLOW && n1.args_json &&
-                                      agentc_str_str(n1.args_json, "/tmp/safe") != NULL);
+                                       agentc_str_str(n1.args_json, "/tmp/safe") != NULL);
         agentc_free((void *)n1.reason);
         agentc_free((void *)n1.args_json);
         (void)agentc_trust_gate(&ae, &nc, &n2);
@@ -1023,8 +1047,8 @@ int agentc_main(int argc, char **argv) {
                          "\"reason\":\"noappr-policy\"}]}";
         check("noapproval.policy_add", agentc_trust_policy_add_json(np) == 0);
         AgcTrustEnv ne;
-        set_env(&ne, AGENTC_ACCESS_RW, AGENTC_BOUND_WORKSPACE, AGENTC_APPROVAL_ASK,
-                AGENTC_NET_DENY, 0);
+        set_env(&ne, AGENTC_ACCESS_RW, AGENTC_BOUND_WORKSPACE, AGENTC_APPROVAL_ASK, AGENTC_NET_DENY,
+                0);
         ne.roots = agentc_alloc(sizeof(char *));
         ne.roots[0] = agentc_strdup(cwd);
         ne.nroots = 1;
@@ -1039,8 +1063,7 @@ int agentc_main(int argc, char **argv) {
         agentc_approval_set_ui(ui_fn, NULL);
         g_ui_allow = 0;
         agentc_memset(&nd, 0, sizeof nd);
-        (void)agentc_trust_decide_skip_approval(&ne, "write", 0, "{\"path\":\"/etc/hosts\"}",
-                                                &nd);
+        (void)agentc_trust_decide_skip_approval(&ne, "write", 0, "{\"path\":\"/etc/hosts\"}", &nd);
         check("noapproval.ask_collapses_allow", nd.decision == AGENTC_DEC_ALLOW);
         agentc_free((void *)nd.reason);
         agentc_approval_set_ui(NULL, NULL);
@@ -1185,18 +1208,16 @@ int agentc_main(int argc, char **argv) {
                          "\"reason\":\"skip-ask-policy\"}]}";
         check("noapproval.ask_policy_add", agentc_trust_policy_add_json(wp) == 0);
         AgcTrustEnv se;
-        set_env(&se, AGENTC_ACCESS_RW, AGENTC_BOUND_WORKSPACE, AGENTC_APPROVAL_ASK,
-                AGENTC_NET_DENY, 0);
+        set_env(&se, AGENTC_ACCESS_RW, AGENTC_BOUND_WORKSPACE, AGENTC_APPROVAL_ASK, AGENTC_NET_DENY,
+                0);
         se.roots = agentc_alloc(sizeof(char *));
         se.roots[0] = agentc_strdup(cwd);
         se.nroots = 1;
         AgcTrustDecision sd;
         agentc_memset(&sd, 0, sizeof sd);
-        (void)agentc_trust_decide_skip_approval(&se, "write", 0, "{\"path\":\"/etc/hosts\"}",
-                                                &sd);
-        check("noapproval.ask_policy_deny",
-              sd.decision == AGENTC_DEC_DENY && sd.reason &&
-                  agentc_streq(sd.reason, "skip-ask-policy"));
+        (void)agentc_trust_decide_skip_approval(&se, "write", 0, "{\"path\":\"/etc/hosts\"}", &sd);
+        check("noapproval.ask_policy_deny", sd.decision == AGENTC_DEC_DENY && sd.reason &&
+                                                agentc_streq(sd.reason, "skip-ask-policy"));
         agentc_free((void *)sd.reason);
         agentc_trust_env_free(&se);
         agentc_trust_policy_clear();
@@ -1222,8 +1243,8 @@ int agentc_main(int argc, char **argv) {
         agentc_free((void *)ar.args_json);
 
         AgcTrustEnv ve;
-        set_env(&ve, AGENTC_ACCESS_RW, AGENTC_BOUND_WORKSPACE, AGENTC_APPROVAL_ASK,
-                AGENTC_NET_DENY, 0);
+        set_env(&ve, AGENTC_ACCESS_RW, AGENTC_BOUND_WORKSPACE, AGENTC_APPROVAL_ASK, AGENTC_NET_DENY,
+                0);
         ve.roots = agentc_alloc(sizeof(char *));
         ve.roots[0] = agentc_strdup(cwd);
         ve.nroots = 1;
