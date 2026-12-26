@@ -51,18 +51,9 @@ static void tls_set_status(AgcTls *t, OSStatus st) {
 }
 
 static void tls_set_trust_error(AgcTls *t, CFErrorRef err) {
-    char desc[192];
-    desc[0] = '\0';
-    if (err != NULL) {
-        CFStringRef s = CFErrorCopyDescription(err);
-        if (s != NULL) {
-            if (!CFStringGetCString(s, desc, sizeof desc, kCFStringEncodingUTF8))
-                desc[0] = '\0';
-            CFRelease(s);
-        }
-    }
-    if (desc[0] != '\0')
-        agentc_snprintf(t->err, sizeof t->err, "TLS: %s", desc);
+    if (err != NULL)
+        agentc_snprintf(t->err, sizeof t->err, "TLS: certificate verification failed (%ld)",
+                        (long)CFErrorGetCode(err));
     else
         tls_set_err(t, "TLS: certificate verification failed");
 }

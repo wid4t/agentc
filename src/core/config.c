@@ -1021,6 +1021,7 @@ static void apply_config(AgcConfig *c, const AgcJson *root, bool user_scope) {
     set_str(&c->session_dir, agentc_json_get_str(root, "session_dir"));
     set_str(&c->shell, agentc_json_get_str(root, "shell"));
     set_str(&c->openai_client_version, agentc_json_get_str(root, "openai_client_version"));
+    c->sandbox = agentc_json_get_bool(root, "sandbox", c->sandbox);
     /* W4: virtual model aliases are ordinary model declarations, so a (trusted)
      * project may set them exactly like default_model. */
     set_model_routes(c, agentc_json_get(root, "models"));
@@ -1407,7 +1408,7 @@ const char *agentc_config_trust_access(const AgcConfig *c) {
     return (c && c->trust_access) ? c->trust_access : "read-write";
 }
 const char *agentc_config_trust_sandbox(const AgcConfig *c) {
-    return (c && c->trust_sandbox) ? c->trust_sandbox : "workspace";
+    return (c && c->trust_sandbox) ? c->trust_sandbox : (c && c->sandbox ? "workspace" : "none");
 }
 const char *agentc_config_trust_approval(const AgcConfig *c) {
     return (c && c->trust_approval) ? c->trust_approval : "auto";

@@ -425,7 +425,7 @@ static void test_http_error_excerpt(void) {
     check("err_status", err != NULL && agentc_str_str(err, "http error 400") != NULL);
     check("err_provider", err != NULL && agentc_str_str(err, "ollama-cloud") != NULL);
     check("err_url",
-          err != NULL && agentc_str_str(err, "https://ollama.com/v1/chat/completions") != NULL);
+          err != NULL && agentc_str_str(err, "https://ollama.com/v1/chat/completions") == NULL);
     check("err_body", err != NULL && agentc_str_str(err, "bad key") != NULL &&
                           agentc_str_str(err, "line two") != NULL);
     check("err_redacted", err != NULL && agentc_str_str(err, "oc-key-123") == NULL &&
@@ -439,6 +439,63 @@ static void test_http_error_excerpt(void) {
      * leave a partial credential behind (redaction happens before truncation) */
     check("err_excerpt_redacted", ex != NULL && agentc_str_str(ex, "oc-key-123") == NULL &&
                                       agentc_str_str(ex, "oc-") == NULL);
+    agentc_agent_free(a);
+}
+
+static int custom_error_request(void *ud, const char *url, const char *headers, const void *body,
+                                size_t body_len, int (*on_chunk)(void *, const void *, size_t),
+                                void *u, int timeout_ms, AgcBuf *record) {
+    (void)url;
+    (void)headers;
+    (void)body;
+    (void)body_len;
+    (void)on_chunk;
+    (void)u;
+    (void)timeout_ms;
+    (void)record;
+    return *(int *)ud;
+}
+
+static void test_transport_diagnostics(void) {
+    check("diag_mock_load", agentc_mock_load("tests/data/http_dns.mock") == 0);
+    AgcAgent *a = agentc_agent_new(agentc_prov_ollama_cloud(), "gpt-oss:120b");
+    agentc_agent_set_transport(a, agentc_transport_http(false));
+    agentc_agent_set_api_key(a, "oc-key-123");
+    agentc_agent_set_base_url(a, "http://private-host.example/secret-path");
+    agentc_agent_set_retry(a, 1);
+    agentc_agent_test_no_backoff(a);
+
+    int rc = agentc_agent_submit(a, "hello");
+    const char *err = agentc_agent_last_error(a);
+    check("diag_dns_rc", rc == -1);
+    check("diag_dns_detail", err && agentc_streq(err, "transport error -2: dns"));
+    check("diag_dns_private", err && agentc_str_str(err, "private-host.example") == NULL &&
+                                  agentc_str_str(err, "secret-path") == NULL);
+
+    int code = -5;
+    AgcTransport custom = {custom_error_request, &code, NULL};
+    agentc_agent_set_transport(a, custom);
+    rc = agentc_agent_submit(a, "again");
+    err = agentc_agent_last_error(a);
+    check("diag_custom_rc", rc == -1);
+    check("diag_custom_no_stale", err && agentc_streq(err, "transport error -5"));
+    agentc_agent_free(a);
+
+    check("diag_body_mock_load", agentc_mock_load("tests/data/provider_http_400.mock") == 0);
+    a = agentc_agent_new(agentc_prov_ollama_cloud(), "gpt-oss:120b");
+    agentc_agent_set_transport(a, agentc_transport_http(false));
+    agentc_agent_set_api_key(a, "oc-key-123");
+    agentc_agent_set_retry(a, 1);
+    agentc_agent_test_no_backoff(a);
+    rc = agentc_agent_submit(a, "hello");
+    err = agentc_agent_last_error(a);
+    check("diag_body_seed", rc == -1 && err && agentc_str_str(err, "bad key") != NULL);
+    code = 401;
+    agentc_agent_set_transport(a, custom);
+    rc = agentc_agent_submit(a, "again");
+    err = agentc_agent_last_error(a);
+    check("diag_custom_http_rc", rc == -1);
+    check("diag_custom_no_excerpt", err && agentc_streq(err, "http error 401 from ollama-cloud"));
     agentc_agent_free(a);
 }
 
@@ -1691,6 +1748,7 @@ int agentc_main(int argc, char **argv) {
     test_ollama_cloud_wire();
     test_google_wire();
     test_http_error_excerpt();
+    test_transport_diagnostics();
     test_retry_after();
     test_provider_registry();
     test_provider_additive();

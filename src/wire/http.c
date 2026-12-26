@@ -96,7 +96,7 @@ struct AgcHttp {
     bool aborted;
     bool started;
     bool head_ok; /* the last head parsed cleanly (status + tokenized headers) */
-    bool opened; /* request connected and sent (streaming API) */
+    bool opened;  /* request connected and sent (streaming API) */
     size_t sent;
     const volatile bool *cancel; /* borrowed; NULL = no cancellation */
 };
@@ -650,7 +650,7 @@ static int http_connect(AgcHttp *h, AgcDeadline d) {
         }
         int drc = agentc_net_dns(h->url.host, &ip, dur);
         if (drc != 0)
-            return http_err(h, drc, "dns: %s", h->url.host);
+            return http_err(h, drc, "dns%s", "");
     }
     h->fd = agentc_net_socket();
     if (h->fd < 0)
@@ -738,7 +738,8 @@ static int http_send_request(AgcHttp *h, AgcDeadline d) {
         if (n == -4 /* EINTR */)
             continue;
         if (n < 0)
-            return http_err(h, n, "send%s", "");
+            return h->tls ? http_err(h, n, "tls send: %s", agentc_tls_error(h->tls))
+                          : http_err(h, n, "send%s", "");
         if (n == 0)
             return http_err(h, H_EIO, "send eof%s", "");
         if (h->record != NULL)
@@ -783,7 +784,8 @@ static int http_receive(AgcHttp *h, int (*on_body)(void *, const void *, size_t)
         if (n == -4 /* EINTR */)
             continue;
         if (n < 0) {
-            rc = http_err(h, n, "recv%s", "");
+            rc = h->tls ? http_err(h, n, "tls recv: %s", agentc_tls_error(h->tls))
+                        : http_err(h, n, "recv%s", "");
             break;
         }
         if (n == 0) {

@@ -25,6 +25,7 @@ void agentc_transport_http_set_cancel(const volatile bool *cancel) {
 #define ERR_EXCERPT_MAX 512
 #define ERR_CAPTURE_MAX (ERR_EXCERPT_MAX + 512)
 static char g_err_excerpt[ERR_CAPTURE_MAX + 1];
+static char g_transport_error[256];
 
 int agentc_transport_http_last_status(void) {
     return g_http_status;
@@ -270,6 +271,7 @@ static int http_request(void *ud, const char *url, const char *headers, const vo
     (void)ud;
     g_retry_after_ms = 0;
     g_err_excerpt[0] = 0;
+    g_transport_error[0] = 0;
     agentc_http_set_insecure(g_insecure);
     /* agentc_http_new() collapses URL-parse failure and OOM into NULL; check
      * the URL first so a malformed URL is not reported as -ENOMEM. */
@@ -279,6 +281,7 @@ static int http_request(void *ud, const char *url, const char *headers, const vo
         g_http_status = 0;
         agentc_free(g_response_headers);
         g_response_headers = NULL;
+        agentc_snprintf(g_transport_error, sizeof g_transport_error, "invalid URL");
         return perr;
     }
     AgcHttp *h = agentc_http_new("POST", url, headers, body, body_len);
@@ -286,6 +289,8 @@ static int http_request(void *ud, const char *url, const char *headers, const vo
         g_http_status = 0;
         agentc_free(g_response_headers);
         g_response_headers = NULL;
+        agentc_snprintf(g_transport_error, sizeof g_transport_error,
+                        "HTTP request allocation failed");
         return -12; /* ENOMEM */
     }
     /* Observe a turn cancel while the body is still streaming: an in-flight
@@ -297,6 +302,8 @@ static int http_request(void *ud, const char *url, const char *headers, const vo
     HttpCtx ctx = {on_chunk, u, {0}, 0};
     int rc = agentc_http_run(h, http_on_body, &ctx, timeout_ms);
     int status = agentc_http_status(h);
+    if (rc != 0)
+        agentc_snprintf(g_transport_error, sizeof g_transport_error, "%s", agentc_http_error(h));
     if (rc == 0)
         g_retry_after_ms = agentc_transport_parse_retry_after(agentc_http_header(h, "retry-after"));
     g_http_status = rc == 0 ? status : 0;
@@ -309,14 +316,25 @@ static int http_request(void *ud, const char *url, const char *headers, const vo
         return rc;
     if (status >= 400)
         return status;
-    if (status < 200)
+    if (status < 200) {
+        agentc_snprintf(g_transport_error, sizeof g_transport_error,
+                        "HTTP response missing final status (%d)", status);
         return -5; /* EIO */
+    }
     return 0;
 }
 
 static const char *http_response_headers(void *ud) {
     (void)ud;
     return g_response_headers ? g_response_headers : "{}";
+}
+
+bool agentc_transport_http_is(AgcTransport t) {
+    return t.request == http_request;
+}
+
+const char *agentc_transport_http_last_error(void) {
+    return g_transport_error;
 }
 
 AgcTransport agentc_transport_http(bool insecure) {

@@ -1018,6 +1018,7 @@ int agentc_trust_load(const char *cwd, bool project_trusted, AgcTrustEnv *out) {
         return -22;
     agentc_trust_default(out, cwd);
     AgcConfig *cfg = agentc_config_load(cwd);
+    out->boundary = cfg && cfg->sandbox ? AGENTC_BOUND_WORKSPACE : AGENTC_BOUND_NONE;
     apply_config_env(out, cfg);
     if (cfg) {
         agentc_trust_set_widen_clamp(cfg->trust_widen && agentc_streq(cfg->trust_widen, "clamp"));

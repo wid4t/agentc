@@ -34,7 +34,6 @@ static bool contains(const char *s, const char *needle) {
     return s && agentc_str_str(s, needle) != NULL;
 }
 
-
 /* Recursive removal must descend into directories and then remove them:
  * os_unlink removes files and symlinks, os_rmdir removes the emptied directory. */
 static void check_rm_rf(void) {
@@ -176,7 +175,47 @@ int agentc_main(int argc, char **argv) {
     check("defaults_base", agentc_config_base_url(c, "anthropic") == NULL);
     check("defaults_key", agentc_config_api_key(c, "anthropic") == NULL);
     check("defaults_trust", !agentc_config_default_trusted());
+    check("defaults_sandbox", !c->sandbox && agentc_streq(agentc_config_trust_sandbox(c), "none"));
     agentc_config_free(c);
+    AgcTrustEnv default_env;
+    int default_rc = agentc_trust_load(PROJ, true, &default_env);
+    check("defaults_sandbox_load", default_rc == 0 && default_env.boundary == AGENTC_BOUND_NONE);
+    agentc_trust_env_free(&default_env);
+
+    /* Top-level sandbox supplies the default; explicit trust and CLI override it. */
+    {
+        const char *path = CONFDIR "/abird/agentc/config.jsonc";
+        const char *configs[] = {
+            "{\"sandbox\":true}",
+            "{\"sandbox\":false}",
+            "{\"sandbox\":true,\"trust\":{\"sandbox\":\"none\"}}",
+            "{\"sandbox\":false,\"trust\":{\"sandbox\":\"strict\"}}",
+        };
+        const char *labels[] = {"sandbox.true", "sandbox.false", "sandbox.trust_none",
+                                "sandbox.trust_strict"};
+        const char *names[] = {"workspace", "none", "none", "strict"};
+        int bounds[] = {AGENTC_BOUND_WORKSPACE, AGENTC_BOUND_NONE, AGENTC_BOUND_NONE,
+                        AGENTC_BOUND_STRICT};
+        for (size_t i = 0; i < 4; i++) {
+            bool written =
+                agentc_write_file_atomic(path, configs[i], agentc_strlen(configs[i]), 0644) == 0;
+            c = agentc_config_load(PROJ);
+            AgcTrustEnv env;
+            int rc = agentc_trust_load(PROJ, true, &env);
+            check(labels[i], written && c && c->sandbox == (i == 0 || i == 2) &&
+                                 agentc_streq(agentc_config_trust_sandbox(c), names[i]) &&
+                                 rc == 0 && env.boundary == bounds[i]);
+            agentc_trust_env_free(&env);
+            agentc_config_free(c);
+        }
+        agentc_trust_set_cli(NULL, "workspace", NULL, NULL, NULL);
+        AgcTrustEnv env;
+        int rc = agentc_trust_load(PROJ, true, &env);
+        check("sandbox.cli_override", rc == 0 && env.boundary == AGENTC_BOUND_WORKSPACE);
+        agentc_trust_env_free(&env);
+        agentc_trust_set_cli(NULL, NULL, NULL, NULL, NULL);
+        check("sandbox.cleanup", os_unlink(path) == 0);
+    }
 
     /* ------------------------------- login default write: merge-preserving */
     const char *setup_seed = "{\n  \"default_provider\": \"ollama-cloud\",\n"
@@ -249,9 +288,8 @@ int agentc_main(int argc, char **argv) {
         agentc_free(bt);
         /* a non-object root is refused too */
         static const char arr[] = "[1,2]";
-        check("writer.array_seed",
-              agentc_write_file_atomic(CONFDIR "/abird/agentc/setup.jsonc", arr,
-                                       sizeof arr - 1, 0644) == 0);
+        check("writer.array_seed", agentc_write_file_atomic(CONFDIR "/abird/agentc/setup.jsonc",
+                                                            arr, sizeof arr - 1, 0644) == 0);
         check("writer.array_refused", agentc_config_save_setup("openai", "m") == -22);
         /* an absent/empty file still takes the fresh-write path */
         check("writer.empty_seed",
@@ -266,8 +304,7 @@ int agentc_main(int argc, char **argv) {
         const char *bigpath = CONFDIR "/abird/agentc/setup.jsonc";
         (void)agentc_mkdir_parents(bigpath);
         int bfd = os_open(bigpath, OS_O_WRONLY | OS_O_CREAT | OS_O_TRUNC, 0644);
-        check("writer.oversize_seed",
-              bfd >= 0 && os_ftruncate(bfd, (i64)(16u << 20) + 1) == 0);
+        check("writer.oversize_seed", bfd >= 0 && os_ftruncate(bfd, (i64)(16u << 20) + 1) == 0);
         if (bfd >= 0)
             os_close(bfd);
         check("writer.oversize_save_refused", agentc_config_save_setup("openai", "m") == -5);
@@ -333,9 +370,8 @@ int agentc_main(int argc, char **argv) {
             agentc_buf_cstr(&big, chunk);
         }
         agentc_buf_cstr(&big, "}}\n");
-        check("writer.enospc_seed",
-              agentc_write_file_atomic(CONFDIR "/abird/agentc/setup.jsonc", big.p, big.len, 0644) ==
-                  0);
+        check("writer.enospc_seed", agentc_write_file_atomic(CONFDIR "/abird/agentc/setup.jsonc",
+                                                             big.p, big.len, 0644) == 0);
         agentc_buf_free(&big);
         check("writer.enospc_refused",
               agentc_config_setup_set_provider("pxx", "https://pxx.example") == -28);

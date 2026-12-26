@@ -33,6 +33,8 @@ bool agentc_retry_retryable(int rc);
 int agentc_transport_http_last_status(void);
 i64 agentc_transport_http_retry_after_ms(void);
 const char *agentc_transport_http_last_body_excerpt(void);
+bool agentc_transport_http_is(AgcTransport t);
+const char *agentc_transport_http_last_error(void);
 /* P6 completion pass 2f: install the current agent's cancel predicate on the
  * HTTP transport so an in-flight SSE read observes an abort mid-body. */
 void agentc_transport_http_set_cancel(const volatile bool *cancel);
@@ -392,8 +394,8 @@ AgcAgent *agentc_agent_create(const AgcAgentSpec *spec) {
                                    : parent              ? parent->max_tokens
                                                          : 0);
     a->token_budget = spec->token_budget != 0 ? spec->token_budget
-                          : parent             ? parent->token_budget
-                                               : 0;
+                      : parent                ? parent->token_budget
+                                              : 0;
     /* P8-D3 (B-M7): credentials inherit only on the same provider; a
      * cross-provider child resolves its own through the inherited route seam or
      * the spawn is refused (no partial agent, no parent-key leak). */
@@ -2252,9 +2254,10 @@ static int route_resolve(AgcAgent *a, AgcRoute *out) {
         if (a->model_is_alias) {
             /* P8-D2 (B-M9): a live alias whose row was cleared is never sent as
              * a literal id to the agent's own provider/credential. */
-            set_errorf(a, "virtual model %s is no longer configured; "
-                          "re-select the model with /model or --model",
-                      (a->model && a->model[0]) ? a->model : "?");
+            set_errorf(a,
+                       "virtual model %s is no longer configured; "
+                       "re-select the model with /model or --model",
+                       (a->model && a->model[0]) ? a->model : "?");
             return -2; /* ENOENT */
         }
         return 0;
@@ -2308,11 +2311,11 @@ static int route_resolve(AgcAgent *a, AgcRoute *out) {
      * credential counts (the adapter attaches it via account_id). */
     {
         const AgcProviderOps *ops = agentc_provider_ops(out->prov);
-        if (ops != NULL && ops->needs_key &&
-            (out->api_key == NULL || out->api_key[0] == 0) &&
+        if (ops != NULL && ops->needs_key && (out->api_key == NULL || out->api_key[0] == 0) &&
             agentc_oauth_account_id(out->prov->name) == NULL) {
-            set_errorf(a, "no API key for %s: pass --api-key, set the provider "
-                          "env var, or run `agentc setup` / `agentc login %s`",
+            set_errorf(a,
+                       "no API key for %s: pass --api-key, set the provider "
+                       "env var, or run `agentc setup` / `agentc login %s`",
                        out->prov->name, out->prov->name);
             return -13; /* EACCES */
         }
@@ -2354,6 +2357,8 @@ typedef struct {
     bool map_failed;
     i64 retry_after_ms;
     int last_status;
+    char transport_error[256];
+    char body_excerpt[513];
 } AgcStreamResult;
 
 static int request_stream(AgcAgent *a, const AgcProvider *prov, const char *model,
@@ -2657,7 +2662,10 @@ static int compact_now(AgcAgent *a, bool automatic) {
                                  : "compaction: cannot build the summarization request");
                 rc = -1;
             } else if (trc != 0) {
-                set_error(a, "compaction: summarization request failed");
+                if (trc < 0 && res.transport_error[0])
+                    set_errorf(a, "compaction: transport error %d: %s", trc, res.transport_error);
+                else
+                    set_error(a, "compaction: summarization request failed");
                 rc = trc;
             } else {
                 int fr = route.prov->finish(&st);
@@ -2909,6 +2917,8 @@ static int request_stream(AgcAgent *a, const AgcProvider *prov, const char *mode
         out->map_failed = false;
         out->retry_after_ms = 0;
         out->last_status = 0;
+        out->transport_error[0] = 0;
+        out->body_excerpt[0] = 0;
     }
 
     AgcBuf req = {0};
@@ -3039,14 +3049,24 @@ static int request_stream(AgcAgent *a, const AgcProvider *prov, const char *mode
      * that aborts (Esc) while the body is blocked between SSE chunks now ends
      * the read at the next 50 ms wait slice. Custom/replay transports ignore
      * the predicate, so their behaviour is unchanged. */
-    agentc_transport_http_set_cancel(&a->cancel);
+    bool is_http = agentc_transport_http_is(a->transport);
+    if (is_http)
+        agentc_transport_http_set_cancel(&a->cancel);
     int trc = a->transport.request(a->transport.ud, url, headers, body, body_len, on_sse_chunk,
                                    &ctx, a->timeout_ms, a->record);
-    i64 retry_after_ms = agentc_transport_http_retry_after_ms();
-    int last_status = agentc_transport_http_last_status();
+    if (is_http)
+        agentc_transport_http_set_cancel(NULL);
+    i64 retry_after_ms = is_http ? agentc_transport_http_retry_after_ms() : 0;
+    int last_status = is_http ? agentc_transport_http_last_status() : 0;
     if (out) {
         out->retry_after_ms = retry_after_ms;
         out->last_status = last_status;
+        if (is_http && trc < 0)
+            agentc_snprintf(out->transport_error, sizeof out->transport_error, "%s",
+                            agentc_transport_http_last_error());
+        if (is_http && trc > 0)
+            agentc_snprintf(out->body_excerpt, sizeof out->body_excerpt, "%s",
+                            agentc_transport_http_last_body_excerpt());
     }
     if (emit_events && provider_watched("after_provider_response", true)) {
         AgcBuf p = {0};
@@ -3451,9 +3471,9 @@ static int agent_run_turn(AgcAgent *a, const char *text, bool background) {
                     emit_model_route(a, &route);
                 emit(a, AGENTC_EV_STEP_START, &a->step_index);
                 if (route_rc == 0 && a->auto_compact && a->prov) {
-                    const AgcModel *cm =
-                        route.target ? route.target
-                                     : agentc_model_find(route.prov->name, route.model);
+                    const AgcModel *cm = route.target
+                                             ? route.target
+                                             : agentc_model_find(route.prov->name, route.model);
                     u32 window = cm ? cm->ctx_window : 0;
                     if (window > a->compact_reserve &&
                         agentc_agent_context_tokens(a) > window - a->compact_reserve) {
@@ -3604,15 +3624,13 @@ static int agent_run_turn(AgcAgent *a, const char *text, bool background) {
                         } else if (code > 0) {
                             /* A non-2xx body is where the provider says what it objected to;
                              * the transport keeps a bounded, redacted excerpt of it. */
-                            const char *excerpt = agentc_transport_http_last_body_excerpt();
-                            char url[1200];
-                            provider_url(route.base_url, route.prov, route.model, url, sizeof url);
-                            if (excerpt && excerpt[0])
-                                set_errorf(a, "http error %d from %s (%s): %s", code,
-                                           route.prov->name, url, excerpt);
+                            if (res.body_excerpt[0])
+                                set_errorf(a, "http error %d from %s: %s", code, route.prov->name,
+                                           res.body_excerpt);
                             else
-                                set_errorf(a, "http error %d from %s (%s)", code, route.prov->name,
-                                           url);
+                                set_errorf(a, "http error %d from %s", code, route.prov->name);
+                        } else if (res.transport_error[0]) {
+                            set_errorf(a, "transport error %d: %s", code, res.transport_error);
                         } else {
                             set_errorf(a, "transport error %d", code);
                         }

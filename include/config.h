@@ -104,6 +104,9 @@ typedef struct {
      * Upserted by alias across config files; capped at AGENTC_CONFIG_MODELS_MAX. */
     AgcConfigModelRoute *model_routes;
     size_t nmodel_routes;
+
+    /* Default spawn sandbox boundary: false = none, true = workspace. */
+    bool sandbox;
 } AgcConfig;
 
 AgcConfig *agentc_config_load(const char *cwd); /* never NULL; defaults on absence */

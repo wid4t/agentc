@@ -1048,11 +1048,14 @@ paths.
 `AgcTrustEnv` (`include/trust.h`) is the per-agent security boundary:
 `access` (`read-only|read-write`), `boundary` (`none|workspace|strict`),
 `approval` (`auto|ask|policy`), `network` (`deny|allow|allowlist`), owned
-`roots`/`hosts`, a `policy_id` and a flags word (PTY/background/subagent). The
-built-in default is `read-write/workspace/auto/deny` with `roots=[cwd]`,
-preserving the historical behavior. `agentc_trust_load` resolves CLI > trusted
-project > user > default; a widening request is denied by default
-(`trust.widen=deny`) or clamped (`clamp`).
+`roots`/`hosts`, a `policy_id` and a flags word (PTY/background/subagent).
+The loaded default is `read-write/none/auto/deny` with `roots=[cwd]`.
+Top-level `sandbox` is a boolean, default `false`; `true` selects the former
+`workspace` default. Explicit `trust.sandbox` and `--sandbox` select the
+boundary regardless of this boolean, with CLI taking precedence. Config loads
+user then trusted project scope. A widening request is denied by default
+(`trust.widen=deny`) or clamped (`clamp`). The lower-level
+`agentc_trust_default` API still constructs a workspace envelope.
 
 Enforcement is four layers, each of which can only tighten:
 
@@ -1075,6 +1078,7 @@ Enforcement is four layers, each of which can only tighten:
    `agentc_trust_current()` so a direct/RPC spawn is confined too.
 
 ```jsonc
+"sandbox": true,
 "trust": {
   "access": "read-write",
   "sandbox": "workspace",
@@ -1085,6 +1089,11 @@ Enforcement is four layers, each of which can only tighten:
   "approval_timeout_ms": 120000
 }
 ```
+
+With boundary `none`, spawned commands have no kernel sandbox; network denial
+and workspace write restrictions cannot be enforced on those commands. Explicit
+`workspace` or `strict` boundaries still fail closed when the platform cannot
+provide the sandbox. In-process trust checks and approval policy remain active.
 
 CLI: `--access`, `--sandbox`, `--approval`, `--policy`, `--network`. Events
 `AGENTC_EV_TRUST_SET`/`APPROVAL_REQUEST`/`APPROVAL_RESULT`/`SANDBOX_DENIED` and

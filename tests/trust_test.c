@@ -232,7 +232,7 @@ int agentc_main(int argc, char **argv) {
     /* ---- load: default with no config ---- */
     AgcTrustEnv le;
     check("load.ok", agentc_trust_load(cwd, true, &le) == 0);
-    check("load.default", le.access == AGENTC_ACCESS_RW && le.boundary == AGENTC_BOUND_WORKSPACE);
+    check("load.default", le.access == AGENTC_ACCESS_RW && le.boundary == AGENTC_BOUND_NONE);
     agentc_trust_env_free(&le);
 
     /* ---- monotonic narrowing ---- */
