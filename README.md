@@ -272,7 +272,7 @@ agentc --provider xai --model grok-4 --api-key $XAI_API_KEY
   `/theme [dark|light|<name>]` (named themes from `themes/<name>.jsonc`) · `/skill:<name>` ·
   any registered prompt template, including MCP `mcp__<server>__<prompt>`, runs as `/name` ·
   `/new` starts a fresh session · `/fork` branches the conversation into a new session ·
-  `/tree` browses the session fork forest · `/clear` · `/quit`
+  `/tree` browses the session fork forest · `/clear` · `/quit` (alias: `/exit`)
 - **TUI:** the interactive view is fullscreen (the alternate screen) with a transcript
   scrollbar and mouse-wheel scroll. On exit it leaves a compact trace in the shell
   scrollback — banner, the first prompt, `...`, the last message — instead of the whole

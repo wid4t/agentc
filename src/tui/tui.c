@@ -850,7 +850,7 @@ static bool cmd_help(Tui *st, const char *args) {
         "- /resume /continue switch session\n"
         "- /fork branch into a new session\n"
         "- /tree browse the session fork tree\n"
-        "- /quit /new /clear /help\n";
+        "- /quit (/exit) /new /clear /help\n";
     chat_append_notice(&st->chat, help, agentc_strlen(help));
     return true;
 }
@@ -1361,6 +1361,7 @@ static const TuiCommand tui_commands[] = {
     {"model", "switch model or alias (picker with no argument)", cmd_model},
     {"new", "start a new session", cmd_new},
     {"quit", "exit agentc", cmd_quit},
+    {"exit", "exit agentc (alias for /quit)", cmd_quit},
     {"settings", "edit extension settings (picker with no argument)", cmd_settings},
     {"theme", "switch theme (dark|light|<name>)", cmd_theme},
     {"thinking", "set reasoning level (picker with no argument)", cmd_thinking},

@@ -744,7 +744,7 @@ command_theme=1
 - /resume /continue switch session
 - /fork branch into a new session
 - /tree browse the session fork tree
-- /quit /new /clear /help
+- /quit (/exit) /new /clear /help
 
 theme: light
 
