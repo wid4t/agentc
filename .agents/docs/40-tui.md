@@ -598,10 +598,10 @@ turn boundary through `agentc_status_emit()` (the rendered rows become
 `tui_layout` reserves exactly the rows a non-footer chrome region contributes
 (zero when unused, so the historical footer layout is byte-identical). The
 `/settings` command reads the same `settings.<ext>.<key>` store: with no
-argument it opens a picker over every declared setting (bool rows toggle, enum
+argument it opens a picker with theme selection and every declared extension setting (bool rows toggle, enum
 rows cycle, string/int/float/path/list rows open the single-value editor modal);
 `ext.key` prints the resolved value (scope-marked) and `ext.key <value>`
-validates and writes it. A `SECRET` value is never printed whole, only `…last4`
+validates and writes it. Selecting a theme applies it and saves it in setup.jsonc unless a higher-priority configuration overrides it. A `SECRET` value is never printed whole, only `…last4`
 (U+2026 plus the final four bytes) — and the editor never prefills a secret
 either, showing only that preview. After a session swap (`/new`, `/resume`/`/continue`,
 `pick_session_on_start`) the TUI replays the resumed session's persisted

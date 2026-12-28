@@ -269,6 +269,23 @@ int agentc_main(int argc, char **argv) {
               agentc_config_setup_set_provider(longid, "https://x.example/v1") == -22);
     }
 
+    check("setup_theme_set", agentc_config_setup_set_theme("dark") == 0);
+    st = agentc_read_file_owned(CONFDIR "/abird/agentc/setup.jsonc", &slen);
+    {
+        AgcJsonArena *sja = agentc_json_arena_new(0);
+        AgcJson *sroot = st ? agentc_json_parse_in(sja, st, slen) : NULL;
+        AgcJson *gw = agentc_json_get(agentc_json_get(sroot, "providers"), "mygw");
+        check("setup_theme_merge",
+              agentc_streq(agentc_json_get_str(sroot, "theme"), "dark") &&
+                  agentc_streq(agentc_json_get_str(sroot, "default_provider"), "anthropic") &&
+                  agentc_streq(agentc_json_get_str(gw, "base_url"), "https://gw.example/v1"));
+        agentc_json_arena_free(sja);
+    }
+    agentc_free(st);
+    c = agentc_config_load(PROJ);
+    check("setup_theme_reload", c && agentc_streq(c->theme, "dark"));
+    agentc_config_free(c);
+
     /* ------- P8-D7 (B-M2): a malformed setup.jsonc is never destroyed ------- */
     {
         static const char corrupt[] = "{ not json";
@@ -282,6 +299,7 @@ int agentc_main(int argc, char **argv) {
               agentc_config_setup_set_default("openai", "m") == -22);
         check("writer.corrupt_provider_refused",
               agentc_config_setup_set_provider("gw", "https://x.example") == -22);
+        check("writer.corrupt_theme_refused", agentc_config_setup_set_theme("light") == -22);
         char *bt = agentc_read_file_owned(CONFDIR "/abird/agentc/setup.jsonc", &blen);
         check("writer.corrupt_intact",
               blen == sizeof corrupt - 1 && agentc_streq(bt ? bt : "", corrupt));
@@ -312,6 +330,7 @@ int agentc_main(int argc, char **argv) {
               agentc_config_setup_set_default("openai", "m") == -5);
         check("writer.oversize_provider_refused",
               agentc_config_setup_set_provider("gw", "https://x.example") == -5);
+        check("writer.oversize_theme_refused", agentc_config_setup_set_theme("light") == -5);
         struct os_stat bst;
         check("writer.oversize_intact",
               os_stat(bigpath, &bst) == 0 && bst.st_size == (i64)(16u << 20) + 1);
@@ -388,6 +407,7 @@ int agentc_main(int argc, char **argv) {
     /* config.jsonc pins default_provider, so a setup.jsonc write would be a
      * no-op: the setter reports it instead of pretending to switch. */
     check("setup_pinned_by_config", agentc_config_setup_set_default("anthropic", "") == 1);
+    check("setup_theme_pinned_by_config", agentc_config_setup_set_theme("light") == 1);
     c = agentc_config_load(PROJ);
     check("user_provider", agentc_streq(c->default_provider, "openai"));
     check("user_model", agentc_streq(c->default_model, "gpt-5"));

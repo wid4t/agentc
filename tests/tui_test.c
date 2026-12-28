@@ -1828,6 +1828,13 @@ static void test_commands(void) {
 static void test_settings_command(void) {
     agentc_settings_shutdown();
     agentc_settings_init(TUI_PROJ, false);
+    AgcTuiTest *empty = agentc_tui_test_new(48, 12);
+    agentc_tui_test_feed(empty, "/settings\r", 10);
+    const char *empty_screen = agentc_tui_test_screen(empty);
+    check("settings_theme_no_extensions",
+          contains(empty_screen, "theme") || contains(empty_screen, "Theme"));
+    agentc_tui_test_free(empty);
+
     AgcExtSetting b = {.struct_size = sizeof b,
                        .key = "on",
                        .label = "On",
@@ -1881,6 +1888,50 @@ static void test_settings_command(void) {
     const char *screen = agentc_tui_test_screen(t);
     check("settings_secret_mask", contains(screen, "\xE2\x80\xA6") && contains(screen, "ghij") &&
                                       !contains(screen, "abcdefghij"));
+    agentc_tui_test_free(t);
+    agentc_settings_shutdown();
+}
+
+static void test_settings_arrows(void) {
+    agentc_settings_shutdown();
+    agentc_settings_init(TUI_PROJ, false);
+    AgcExtSetting b = {.struct_size = sizeof b,
+                       .key = "on",
+                       .label = "On",
+                       .type = AGENTC_SET_BOOL,
+                       .default_json = "false"};
+    AgcExtSetting e = {.struct_size = sizeof e,
+                       .key = "mode",
+                       .label = "Mode",
+                       .type = AGENTC_SET_ENUM,
+                       .default_json = "\"a\"",
+                       .enum_json = "[\"a\",\"b\",\"c\"]"};
+    agentc_settings_declare("arrows", &b, 0);
+    agentc_settings_declare("arrows", &e, 0);
+
+    AgcTuiTest *t = agentc_tui_test_new(80, 16);
+    agentc_tui_test_feed(t, "/settings\r", 10);
+    agentc_tui_test_feed(t, "\x1b[C", 3);
+    check("settings_arrow_theme_right", contains(agentc_tui_test_screen(t), "light"));
+    agentc_tui_test_feed(t, "\x1b[D", 3);
+    check("settings_arrow_theme_left", contains(agentc_tui_test_screen(t), "dark"));
+
+    agentc_tui_test_feed(t, "\x1b[B\x1b[C", 6);
+    check("settings_arrow_bool_right",
+          agentc_streq(agentc_settings_get_json("arrows", "on"), "true"));
+    agentc_tui_test_feed(t, "\x1b[D", 3);
+    check("settings_arrow_bool_left",
+          agentc_streq(agentc_settings_get_json("arrows", "on"), "false"));
+
+    agentc_tui_test_feed(t, "\x1b[B\x1b[C", 6);
+    check("settings_arrow_enum_right",
+          agentc_streq(agentc_settings_get_json("arrows", "mode"), "\"b\""));
+    agentc_tui_test_feed(t, "\x1b[D", 3);
+    check("settings_arrow_enum_left",
+          agentc_streq(agentc_settings_get_json("arrows", "mode"), "\"a\""));
+    agentc_tui_test_feed(t, "\x1b[D", 3);
+    check("settings_arrow_enum_wrap",
+          agentc_streq(agentc_settings_get_json("arrows", "mode"), "\"c\""));
     agentc_tui_test_free(t);
     agentc_settings_shutdown();
 }
@@ -2736,6 +2787,7 @@ int agentc_main(int argc, char **argv) {
     test_sanitizer();
     test_commands();
     test_settings_command();
+    test_settings_arrows();
     test_theme();
     test_unicode_vmove();
     test_markdown_stream();

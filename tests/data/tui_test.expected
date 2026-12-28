@@ -753,6 +753,7 @@ theme: light
 ───────────────────────────────────────────────
 ? | think:off | tok:0/0 | $0.000000        | 0ms
 commands=1
+settings_theme_no_extensions=1
 settings_set_bool=1
 settings_set_enum=1
 settings_unknown=1
@@ -760,6 +761,13 @@ settings_picker=1
 settings_toggle=1
 settings_secret_set=1
 settings_secret_mask=1
+settings_arrow_theme_right=1
+settings_arrow_theme_left=1
+settings_arrow_bool_right=1
+settings_arrow_bool_left=1
+settings_arrow_enum_right=1
+settings_arrow_enum_left=1
+settings_arrow_enum_wrap=1
 theme_dark_name=1
 theme_parse_hex=1
 theme_parse_short=1

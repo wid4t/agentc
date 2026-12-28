@@ -585,6 +585,9 @@ int agentc_config_save_setup(const char *provider, const char *model) {
     return rc;
 }
 
+static int g_cli_trust = -1;   /* --approve / --no-approve, set by main.c */
+static bool g_default_trusted; /* config default_trusted, user config only */
+
 int agentc_config_setup_set_default(const char *provider, const char *model) {
     char base[PATH_MAX_];
     char path[PATH_MAX_ + 64];
@@ -653,6 +656,85 @@ int agentc_config_setup_set_default(const char *provider, const char *model) {
 
     int rc = agentc_write_file_atomic(path, b.p, b.len, 0600);
     agentc_buf_free(&b);
+    agentc_free(old);
+    agentc_json_arena_free(ja);
+    return rc;
+}
+
+/* Match apply_config: only a string theme overrides the lower layer. */
+static int theme_override(const char *path) {
+    size_t len = 0;
+    int err = 0;
+    char *text = agentc_read_file_checked(path, &len, &err);
+    if (err != 0)
+        return err;
+    if (!text || !len) {
+        agentc_free(text);
+        return 0;
+    }
+    AgcJsonArena *ja = agentc_json_arena_new(0);
+    if (!ja) {
+        agentc_free(text);
+        return -12;
+    }
+    AgcJson *root = agentc_json_parse_in(ja, text, len);
+    int pinned = agentc_json_get_str(root, "theme") != NULL;
+    agentc_json_arena_free(ja);
+    agentc_free(text);
+    return pinned;
+}
+
+int agentc_config_setup_set_theme(const char *theme) {
+    if (!theme || !theme[0])
+        return -22;
+    char base[PATH_MAX_];
+    char path[PATH_MAX_ + 64];
+    const char *ch = agentc_config_home(base, sizeof base);
+    if (!ch)
+        return -2;
+    if (!agentc_path_join(path, sizeof path, ch, "config.jsonc"))
+        return -36;
+    int rc = theme_override(path);
+    if (rc != 0)
+        return rc;
+
+    char cwd[PATH_MAX_];
+    rc = os_getcwd(cwd, sizeof cwd);
+    if (rc < 0)
+        return rc;
+    if (agentc_trust_resolve(cwd, g_cli_trust, g_default_trusted)) {
+        if (!agentc_path_join(path, sizeof path, cwd, ".agentc/config.jsonc"))
+            return -36;
+        rc = theme_override(path);
+        if (rc != 0)
+            return rc;
+    }
+
+    if (!agentc_config_setup_path(path, sizeof path))
+        return -2;
+    (void)agentc_mkdir_parents(path);
+    AgcJsonArena *ja = agentc_json_arena_new(0);
+    if (!ja)
+        return -12;
+    size_t len = 0;
+    int read_err = 0;
+    char *old = agentc_read_file_checked(path, &len, &read_err);
+    AgcJson *root = (old && len) ? agentc_json_parse_in(ja, old, len) : NULL;
+    rc = setup_root_ok(path, old, len, root, read_err);
+    if (rc == 0) {
+        AgcBuf b = {0};
+        AgcJsonW w;
+        agentc_jsonw_init(&w, &b);
+        agentc_jsonw_obj(&w);
+        static const char *const skip[] = {"theme"};
+        emit_object_except(&w, root, skip, 1);
+        agentc_jsonw_key(&w, "theme");
+        agentc_jsonw_cstr(&w, theme);
+        agentc_jsonw_end(&w);
+        agentc_buf_byte(&b, '\n');
+        rc = agentc_write_file_atomic(path, b.p, b.len, 0600);
+        agentc_buf_free(&b);
+    }
     agentc_free(old);
     agentc_json_arena_free(ja);
     return rc;
@@ -817,9 +899,6 @@ const char *agentc_state_home(char *buf, size_t cap) {
 }
 
 /* ---------------------------------------------------------------- config */
-
-static int g_cli_trust = -1;   /* --approve / --no-approve, set by main.c */
-static bool g_default_trusted; /* config default_trusted, user config only */
 
 void agentc_config_set_cli_trust(int v) {
     g_cli_trust = v;

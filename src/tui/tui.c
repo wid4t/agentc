@@ -71,6 +71,7 @@ enum {
     TUI_MENU_SETTING = 4,
     TUI_MENU_FILE = 6,
     TUI_MENU_TREE = 5, /* P7 /tree: the session fork forest */
+    TUI_MENU_THEME = 7,
 };
 
 typedef struct {
@@ -88,6 +89,8 @@ typedef struct {
     Chat chat;
     Editor ed;
     Theme theme;
+    char theme_selected[AGENTC_THEME_NAME_MAX + 1];
+    bool theme_trusted;
     Input in;
 
     Grid cur, prev;
@@ -919,6 +922,7 @@ static bool cmd_theme(Tui *st, const char *args) {
          * it also pushes the palette's background (and reports the new name). */
         const char *next = st->theme.dark ? "light" : "dark";
         (void)theme_apply_named(&st->theme, next);
+        agentc_snprintf(st->theme_selected, sizeof st->theme_selected, "%s", next);
         tui_sync_term_bg(st);
         grid_invalidate(&st->prev); /* colours changed: repaint everything */
         const char *tnote = st->theme.dark ? "theme: dark\n" : "theme: light\n";
@@ -934,6 +938,7 @@ static bool cmd_theme(Tui *st, const char *args) {
     name[n] = 0;
     AgcBuf b = {0};
     if (theme_apply_named(&st->theme, name)) {
+        agentc_snprintf(st->theme_selected, sizeof st->theme_selected, "%s", name);
         tui_sync_term_bg(st);
         grid_invalidate(&st->prev);
         agentc_buf_printf(&b, "theme: %s\n", name);
@@ -1053,43 +1058,42 @@ static void tui_setting_value_json(const char *raw, AgcBuf *out) {
     agentc_buf_byte(out, '"');
 }
 
-/* Cycle an ENUM value to the next entry in its `enum_json` array (wrapping). */
-static bool enum_next(const char *enum_json, const char *cur, char *out, size_t cap) {
-    const char *p = enum_json;
-    char first[64] = "";
-    char prev[64] = "";
-    bool have = false;
-    while (p && *p) {
-        const char *q = agentc_str_str(p, "\"");
-        if (!q)
+/* Cycle an ENUM value through its JSON array, wrapping in either direction. */
+static bool enum_cycle(const char *enum_json, const char *cur, int direction, AgcBuf *out) {
+    if (!enum_json)
+        return false;
+    AgcJsonArena *a = agentc_json_arena_new(0);
+    AgcJson *arr = agentc_json_parse_in(a, enum_json, agentc_strlen(enum_json));
+    AgcJsonArena *ca = agentc_json_arena_new(0);
+    AgcJson *current = cur ? agentc_json_parse_in(ca, cur, agentc_strlen(cur)) : NULL;
+    size_t current_len = 0;
+    const char *current_str = agentc_json_str(current, &current_len);
+    size_t n = agentc_json_len(arr), index = n;
+    for (size_t i = 0; i < n; i++) {
+        size_t len = 0;
+        const char *s = agentc_json_str(agentc_json_at(arr, i), &len);
+        if (s && current_str && len == current_len && agentc_memeq(s, current_str, len)) {
+            index = i;
             break;
-        q++;
-        const char *e = q;
-        while (*e && *e != '"')
-            e++;
-        size_t n = (size_t)(e - q);
-        if (n >= sizeof prev)
-            n = sizeof prev - 1;
-        char val[64];
-        agentc_memcpy(val, q, n);
-        val[n] = 0;
-        if (!first[0])
-            agentc_snprintf(first, sizeof first, "%s", val);
-        if (have) {
-            agentc_snprintf(out, cap, "%s", val);
-            return true;
         }
-        if (cur && agentc_streq(cur, val))
-            have = true;
-        agentc_snprintf(prev, sizeof prev, "%s", val);
-        p = *e ? e + 1 : e;
     }
-    (void)prev;
-    if (have && first[0]) { /* wrapped past the last entry */
-        agentc_snprintf(out, cap, "%s", first);
-        return true;
+    bool ok = false;
+    if (n) {
+        size_t next = index == n ? (direction < 0 ? n - 1 : 0)
+                                 : (direction < 0 ? (index + n - 1) % n : (index + 1) % n);
+        size_t len = 0;
+        const char *s = agentc_json_str(agentc_json_at(arr, next), &len);
+        if (s) {
+            agentc_buf_byte(out, '"');
+            agentc_json_escape(out, s, len);
+            agentc_buf_byte(out, '"');
+            agentc_buf_byte(out, 0);
+            ok = true;
+        }
     }
-    return false;
+    agentc_json_arena_free(ca);
+    agentc_json_arena_free(a);
+    return ok;
 }
 
 /* Apply one picker selection: bool toggles, enum cycles, anything else opens
@@ -1104,14 +1108,15 @@ static void tui_setting_apply(Tui *st, const AgcSettingInfo *info) {
                           rc ? " (rejected)" : "");
     } else if (info->type == AGENTC_SET_ENUM) {
         const char *cur = agentc_settings_get_json(info->ext, info->key);
-        char next[64];
-        if (enum_next(info->enum_json, cur, next, sizeof next)) {
-            int rc = agentc_settings_set(info->ext, info->key, next);
-            agentc_buf_printf(&b, "settings: %s.%s = %s%s\n", info->ext, info->key, next,
-                              rc ? " (rejected)" : "");
+        AgcBuf next = {0};
+        if (enum_cycle(info->enum_json, cur, 1, &next)) {
+            int rc = agentc_settings_set(info->ext, info->key, (const char *)next.p);
+            agentc_buf_printf(&b, "settings: %s.%s = %s%s\n", info->ext, info->key,
+                              (const char *)next.p, rc ? " (rejected)" : "");
         } else {
             agentc_buf_printf(&b, "settings: %s.%s has no options\n", info->ext, info->key);
         }
+        agentc_buf_free(&next);
     } else {
         /* A string/int/float/path/list row opens the single-value editor modal
          * instead of printing the argument-form hint. */
@@ -1362,7 +1367,7 @@ static const TuiCommand tui_commands[] = {
     {"new", "start a new session", cmd_new},
     {"quit", "exit agentc", cmd_quit},
     {"exit", "exit agentc (alias for /quit)", cmd_quit},
-    {"settings", "edit extension settings (picker with no argument)", cmd_settings},
+    {"settings", "edit theme and extension settings", cmd_settings},
     {"theme", "switch theme (dark|light|<name>)", cmd_theme},
     {"thinking", "set reasoning level (picker with no argument)", cmd_thinking},
     {"compact", "compact the conversation context", cmd_compact},
@@ -1856,37 +1861,174 @@ static bool tui_tree_pick_open(Tui *st) {
  * tui_pick_key. */
 static bool tui_settings_pick_open(Tui *st) {
     size_t total = agentc_settings_list(NULL, 0);
-    if (total == 0)
-        return false;
-    AgcSettingInfo *info = agentc_alloc(total * sizeof *info);
-    size_t n = agentc_settings_list(info, total);
-    if (n > TUI_MENU_MAX)
-        n = TUI_MENU_MAX;
-    for (size_t i = 0; i < n; i++) {
-        const char *cur = agentc_settings_get_json(info[i].ext, info[i].key);
+    AgcSettingInfo *info = agentc_alloc((total ? total : 1) * sizeof *info);
+    size_t count = agentc_settings_list(info, total);
+    if (count > TUI_MENU_MAX - 1)
+        count = TUI_MENU_MAX - 1;
+    st->pick_base_name[0] = "theme";
+    agentc_snprintf(st->pick_desc[0], sizeof st->pick_desc[0], "%s", st->theme_selected);
+    st->pick_base_desc[0] = st->pick_desc[0];
+    for (size_t j = 0; j < count; j++) {
+        size_t i = j + 1;
+        const char *cur = agentc_settings_get_json(info[j].ext, info[j].key);
         char val[40];
-        if (info[i].flags & AGENTC_SETTING_SECRET)
+        if (info[j].flags & AGENTC_SETTING_SECRET)
             tui_secret_last4(cur, val, sizeof val);
         else
             agentc_snprintf(val, sizeof val, "%s", cur ? cur : "null");
-        agentc_snprintf(st->pick_name[i], sizeof st->pick_name[i], "%s.%s", info[i].ext,
-                        info[i].key);
+        agentc_snprintf(st->pick_name[i], sizeof st->pick_name[i], "%s.%s", info[j].ext,
+                        info[j].key);
         agentc_snprintf(st->pick_desc[i], sizeof st->pick_desc[i], "%s = %s%s",
-                        tui_setting_type_name(info[i].type), val,
-                        agentc_settings_is_set(info[i].ext, info[i].key) ? " *" : "");
+                        tui_setting_type_name(info[j].type), val,
+                        agentc_settings_is_set(info[j].ext, info[j].key) ? " *" : "");
         st->pick_base_name[i] = st->pick_name[i];
         st->pick_base_desc[i] = st->pick_desc[i];
     }
     agentc_free(info);
     st->pick_paths_n = 0;
-    tui_pick_start(st, TUI_MENU_SETTING, n, 0);
+    tui_pick_start(st, TUI_MENU_SETTING, count + 1, 0);
     return true;
+}
+
+static void tui_theme_pick_open(Tui *st) {
+    static const char *const builtins[] = {"system", "dark", "light"};
+    const AgcExtHost *host = agentc_ext_host();
+    const char *cwd = host && host->cwd ? host->cwd(host) : NULL;
+    const char *const *roots = NULL;
+    size_t nroots = agentc_resource_theme_roots(&roots);
+    AgcThemeEntry *themes = NULL;
+    size_t nt =
+        agentc_themes_load(cwd, st->theme_trusted, roots, nroots, &themes, TUI_MENU_MAX - 3);
+    size_t n = 0, sel = 0;
+    for (size_t i = 0; i < 3 + nt && n < TUI_MENU_MAX; i++) {
+        const char *name = i < 3 ? builtins[i] : themes[i - 3].name;
+        bool duplicate = false;
+        for (size_t j = 0; j < n; j++)
+            if (agentc_streq(st->pick_id[j], name))
+                duplicate = true;
+        if (duplicate)
+            continue;
+        agentc_snprintf(st->pick_id[n], sizeof st->pick_id[n], "%s", name);
+        bool current = agentc_streq(st->theme_selected, name);
+        st->pick_base_name[n] = st->pick_id[n];
+        st->pick_base_desc[n] = current ? "current" : "";
+        if (current)
+            sel = n;
+        n++;
+    }
+    agentc_themes_free(themes, nt);
+    tui_pick_start(st, TUI_MENU_THEME, n, sel);
+}
+
+static void tui_theme_apply_setting(Tui *st, const char *name) {
+    if (name && theme_apply_named(&st->theme, name)) {
+        agentc_snprintf(st->theme_selected, sizeof st->theme_selected, "%s", name);
+        tui_sync_term_bg(st);
+        grid_invalidate(&st->prev);
+        int rc = agentc_config_setup_set_theme(name);
+        AgcBuf b = {0};
+        if (rc == 0)
+            agentc_buf_printf(&b, "theme: %s saved (config and flags may override)\n", name);
+        else if (rc > 0)
+            agentc_buf_printf(&b, "theme: %s selected for session; config overrides default\n",
+                              name);
+        else
+            agentc_buf_printf(&b, "theme: %s selected for session; cannot save (error %d)\n", name,
+                              rc);
+        chat_append_notice(&st->chat, (const char *)b.p, b.len);
+        agentc_buf_free(&b);
+    } else {
+        tui_noticef(st, "theme: cannot apply '%s'\n", name ? name : "?");
+    }
+}
+
+static void tui_settings_cycle(Tui *st, size_t row, int direction) {
+    if (row == 0) {
+        static const char *const builtins[] = {"system", "dark", "light"};
+        const AgcExtHost *host = agentc_ext_host();
+        const char *cwd = host && host->cwd ? host->cwd(host) : NULL;
+        const char *const *roots = NULL;
+        size_t nroots = agentc_resource_theme_roots(&roots);
+        AgcThemeEntry *themes = NULL;
+        size_t nt =
+            agentc_themes_load(cwd, st->theme_trusted, roots, nroots, &themes, TUI_MENU_MAX - 3);
+        const char *names[TUI_MENU_MAX];
+        size_t n = 0, current = TUI_MENU_MAX;
+        for (size_t i = 0; i < 3 + nt && n < TUI_MENU_MAX; i++) {
+            const char *name = i < 3 ? builtins[i] : themes[i - 3].name;
+            bool duplicate = false;
+            for (size_t j = 0; j < n; j++)
+                if (agentc_streq(names[j], name))
+                    duplicate = true;
+            if (duplicate)
+                continue;
+            names[n] = name;
+            if (agentc_streq(name, st->theme_selected))
+                current = n;
+            n++;
+        }
+        if (n) {
+            size_t next = current == TUI_MENU_MAX ? (direction < 0 ? n - 1 : 0)
+                          : direction < 0         ? (current + n - 1) % n
+                                                  : (current + 1) % n;
+            tui_theme_apply_setting(st, names[next]);
+            agentc_snprintf(st->pick_desc[0], sizeof st->pick_desc[0], "%s", st->theme_selected);
+        }
+        agentc_themes_free(themes, nt);
+    } else {
+        size_t total = agentc_settings_list(NULL, 0);
+        AgcSettingInfo *info = agentc_alloc((total ? total : 1) * sizeof *info);
+        total = agentc_settings_list(info, total);
+        if (row - 1 < total) {
+            AgcSettingInfo *item = &info[row - 1];
+            const char *cur = agentc_settings_get_json(item->ext, item->key);
+            AgcBuf next = {0};
+            bool cycle = item->type == AGENTC_SET_BOOL || item->type == AGENTC_SET_ENUM;
+            bool valid = false;
+            if (item->type == AGENTC_SET_BOOL) {
+                agentc_buf_cstr(&next, cur && agentc_streq(cur, "true") ? "false" : "true");
+                agentc_buf_byte(&next, 0);
+                valid = true;
+            } else if (item->type == AGENTC_SET_ENUM) {
+                valid = enum_cycle(item->enum_json, cur, direction, &next);
+            }
+            if (valid) {
+                int rc = agentc_settings_set(item->ext, item->key, (const char *)next.p);
+                if (rc) {
+                    AgcBuf b = {0};
+                    agentc_buf_printf(&b, "settings: %s.%s rejected (error %d)\n", item->ext,
+                                      item->key, rc);
+                    chat_append_notice(&st->chat, (const char *)b.p, b.len);
+                    agentc_buf_free(&b);
+                }
+                cur = agentc_settings_get_json(item->ext, item->key);
+                char val[40];
+                if (item->flags & AGENTC_SETTING_SECRET)
+                    tui_secret_last4(cur, val, sizeof val);
+                else
+                    agentc_snprintf(val, sizeof val, "%s", cur ? cur : "null");
+                agentc_snprintf(st->pick_desc[row], sizeof st->pick_desc[row], "%s = %s%s",
+                                tui_setting_type_name(item->type), val,
+                                agentc_settings_is_set(item->ext, item->key) ? " *" : "");
+            } else if (cycle) {
+                tui_noticef(st, "settings: %s has no options\n", st->pick_name[row]);
+            }
+            agentc_buf_free(&next);
+        }
+        agentc_free(info);
+    }
+    tui_dirty(st);
 }
 
 /* Modal keyboard handling for every picker: the shared list owns filtering,
  * wrap-around Up/Down, paging, Enter and Escape; this maps the decision to the
  * picker's action. Every key is swallowed so nothing reaches the editor. */
 static bool tui_pick_key(Tui *st, const Key *k) {
+    if (st->menu_kind == TUI_MENU_SETTING && st->pick.vn > 0 &&
+        (k->code == K_LEFT || k->code == K_RIGHT) && !k->mods) {
+        tui_settings_cycle(st, st->pick.vidx[st->pick.sel], k->code == K_LEFT ? -1 : 1);
+        return true;
+    }
     bool save_default = st->menu_kind == TUI_MENU_MODEL && k->code == K_CHAR &&
                         k->mods == MOD_CTRL && (k->cp == 's' || k->cp == 'S');
     int action = save_default && st->pick.vn > 0 ? PICKLIST_ACCEPT
@@ -1916,11 +2058,17 @@ static bool tui_pick_key(Tui *st, const Key *k) {
             } else {
                 tui_noticef(st, "resume: cannot open the session\n", NULL);
             }
+        } else if (st->menu_kind == TUI_MENU_SETTING && st->pick.vidx[st->pick.sel] == 0) {
+            tui_theme_pick_open(st);
+            tui_dirty(st);
+            return true;
+        } else if (st->menu_kind == TUI_MENU_THEME) {
+            tui_theme_apply_setting(st, name);
         } else if (st->menu_kind == TUI_MENU_SETTING) {
             size_t total = agentc_settings_list(NULL, 0);
             AgcSettingInfo *info = agentc_alloc((total ? total : 1) * sizeof *info);
             total = agentc_settings_list(info, total);
-            size_t idx = st->pick.vidx[st->pick.sel];
+            size_t idx = st->pick.vidx[st->pick.sel] - 1;
             if (idx < total)
                 tui_setting_apply(st, &info[idx]);
             agentc_free(info);
@@ -2666,6 +2814,7 @@ AgcTuiTest *agentc_tui_test_new(int cols, int rows) {
     editor_init(&st->ed);
     input_init(&st->in);
     theme_init(&st->theme, 1, false);
+    agentc_snprintf(st->theme_selected, sizeof st->theme_selected, "dark");
     theme_set_mode(&st->theme, THEME_TRUE);
     /* The built-ins are an ordinary provider; register them before the first
      * snapshot so a extension and the built-ins share one path. */
@@ -2936,6 +3085,7 @@ static void tui_init(Tui *st, Terminal *term, AgcAgent *agent, bool test) {
     st->ed.ascii = term_ascii_only(term);
     input_init(&st->in);
     theme_init(&st->theme, 1, !test);
+    agentc_snprintf(st->theme_selected, sizeof st->theme_selected, "dark");
     if (test)
         theme_set_mode(&st->theme, THEME_TRUE);
     agentc_status_register_builtin();
@@ -3209,9 +3359,10 @@ int agentc_tui_run(AgcAgent *agent, const char *initial_prompt, const char *them
         st->on_compact = app->on_compact;
         st->on_compact_ud = app->ud;
     }
+    st->theme_trusted = trusted;
     tui_set_project_theme_root(trusted);
-    if (theme_name && theme_name[0])
-        (void)theme_apply_named(&st->theme, theme_name);
+    if (theme_name && theme_name[0] && theme_apply_named(&st->theme, theme_name))
+        agentc_snprintf(st->theme_selected, sizeof st->theme_selected, "%s", theme_name);
     tui_sync_term_bg(st);
     AgcExtUiSink ui;
     agentc_memset(&ui, 0, sizeof ui);

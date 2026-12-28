@@ -164,6 +164,11 @@ int agentc_config_save_setup(const char *provider, const char *model);
  * no-op, so nothing is written and the caller should tell the user), or a
  * negative errno. */
 int agentc_config_setup_set_default(const char *provider, const char *model);
+/* Persist a non-empty theme in setup.jsonc, preserving other keys. Returns 1
+ * without writing if user config or the current trusted project config overrides
+ * theme; returns 0 on success or a negative errno. Project trust follows the
+ * most recent config load and CLI trust setting. */
+int agentc_config_setup_set_theme(const char *theme);
 /* Persist a custom provider endpoint in setup.jsonc (agentc-owned, first-run
  * scope), merge-preserving every other key: providers.<id>.base_url. The loader
  * reads setup.jsonc with user scope, so the entry materializes an

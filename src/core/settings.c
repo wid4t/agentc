@@ -55,7 +55,6 @@ static SettingDecl g_decls[SETTINGS_MAX_DECLS];
 static SettingValue g_vals[SETTINGS_MAX_VALUES];
 static char g_cwd[4096];
 static bool g_trusted;
-static bool g_init;
 
 static const char *scope_name(int scope) {
     switch (scope) {
@@ -320,7 +319,6 @@ static void load_scope_file(const char *path, int scope) {
 
 int agentc_settings_init(const char *cwd, bool trusted) {
     agentc_settings_shutdown();
-    g_init = true;
     g_trusted = trusted;
     g_cwd[0] = 0;
     if (cwd)
@@ -367,7 +365,6 @@ void agentc_settings_shutdown(void) {
         agentc_free(v->value);
         agentc_memset(v, 0, sizeof *v);
     }
-    g_init = false;
     g_trusted = false;
     g_cwd[0] = 0;
 }
